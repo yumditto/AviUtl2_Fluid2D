@@ -40,7 +40,7 @@ enum CharOrder { kOrderForward = 0, kOrderBackward, kOrderRandom, kOrderCenter, 
 enum class Use { None, Look, Sim };
 
 struct ItemInfo {
-	enum Type { kTrack, kCheck, kSelect, kColor, kColorList, kFile, kData };
+	enum Type { kTrack, kCheck, kSelect, kColor, kColorList, kFile };
 	Type type;
 	void* item;
 	LPCWSTR name;
@@ -155,25 +155,9 @@ struct FluidizeItems : CommonItems {
 	FILTER_ITEM_TRACK* char_seed;
 };
 
-// 診断（S0だけ。F2D_DIAG が1のとき）。S1で消す
-struct DiagData {
-	int revision = 0;  // ボタンが1足すと、本体が描き直す見込み（docs/05 #11）
-};
-struct FluidDiagItems {
-	FILTER_ITEM_TRACK* target_layer = nullptr;
-	FILTER_ITEM_DATA<DiagData>* data = nullptr;
-};
-struct FluidizeDiagItems {
-	FILTER_ITEM_CHECK* cancel_place = nullptr;
-};
-constexpr LPCWSTR kDiagTargetName = L"診断::相手のレイヤー";
-constexpr LPCWSTR kDiagDataName = L"診断::番号";
-
 // 最初に呼んだときに作る。値は func_proc_video の間だけ、描いているオブジェクトの物になる
 const FluidItems& fluid();
 const FluidizeItems& fluidize();
-const FluidDiagItems& fluid_diag();
-const FluidizeDiagItems& fluidize_diag();
 const ItemSet& fluid_set();
 const ItemSet& fluidize_set();
 

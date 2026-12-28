@@ -7,9 +7,6 @@
 #include "host.h"
 #include "log.h"
 #include "sdk.h"
-#if F2D_DIAG
-#include "diag.h"
-#endif
 
 namespace {
 
@@ -25,18 +22,14 @@ EXTERN_C __declspec(dllexport) void InitializeLogger(LOG_HANDLE* logger) { f2d::
 EXTERN_C __declspec(dllexport) void InitializeCache(CACHE_HANDLE* cache) { f2d::host().cache = cache; }
 
 EXTERN_C __declspec(dllexport) bool InitializePlugin(DWORD version) {
-	// ここで出したログは、ログ画面に出ないことがある（AutoFillの実機）。番号を覚えて、最初の描画で出す
-	f2d::host().version = version;
+	(void)version;
 	return true;
 }
 
-// 必要な本体の番号。確かめ済みの v2.1.22 = 2012200 にしておき、v2.1.24 が 2012400 だとログで分かったら上げる（docs/05 #17）
-EXTERN_C __declspec(dllexport) DWORD RequiredVersion() { return 2012200; }
+// 必要な本体の番号。v2.1.24 = 2012400（docs/05 #17）
+EXTERN_C __declspec(dllexport) DWORD RequiredVersion() { return 2012400; }
 
 EXTERN_C __declspec(dllexport) void UninitializePlugin() {
-#if F2D_DIAG
-	f2d::diag::shutdown();
-#endif
 	const std::lock_guard lock(f2d::gpu().mutex);
 	f2d::gpu().device.reset();
 }
@@ -47,7 +40,4 @@ EXTERN_C __declspec(dllexport) void RegisterPlugin(HOST_APP_TABLE* app) {
 	app->register_filter_plugin(f2d::fluid_table());
 	app->register_filter_plugin(f2d::fluidize_table());
 	f2d::host().edit = app->create_edit_handle();
-#if F2D_DIAG
-	f2d::diag::register_events(app);
-#endif
 }

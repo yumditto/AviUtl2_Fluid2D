@@ -8,14 +8,6 @@
 
 #include "items.h"
 
-#if F2D_DIAG
-#include "diag_auto.h"
-// ボタンの中身は見ないので、空にしておく
-namespace f2d::diag {
-void on_auto_button(EDIT_SECTION*, OBJECT_HANDLE, LPCWSTR, LPCWSTR) {}
-} // namespace f2d::diag
-#endif
-
 namespace {
 
 using f2d::ui::ItemSet;

@@ -5,7 +5,7 @@
 namespace f2d::buttons {
 
 namespace {
-void not_yet(const wchar_t* label) { log::info(L"ボタン「%ls」：まだ動きません（S0は項目を並べただけです）", label); }
+void not_yet(const wchar_t* label) { log::info(L"ボタン「%ls」：まだ動きません", label); }
 } // namespace
 
 void on_apply_preset(EDIT_SECTION*, OBJECT_HANDLE, LPCWSTR, LPCWSTR) { not_yet(L"適用"); }

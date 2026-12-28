@@ -1,6 +1,7 @@
-// 「流体」。S0：画面と同じ大きさの、発生源1の色の単色の絵を出す
+// 「流体」。設定から流れを計算し、画面と同じ大きさの絵にして出す
 #include <d3d11.h>
 
+#include <algorithm>
 #include <exception>
 #include <string>
 
@@ -9,71 +10,116 @@
 #include "host.h"
 #include "items.h"
 #include "log.h"
-#include "sim/painter.h"
-#if F2D_DIAG
-#include "diag.h"
-#endif
+#include "sim/look.h"
+#include "sim/simulation.h"
 
 namespace f2d {
 
 namespace {
 
+// 計算の時間を集めて、ときどきログに出す
+class TimeLog {
+public:
+	void add(double ms, const SimParams& params, const Grid& grid) {
+		if (params.width != width_ || params.height != height_ || grid != grid_) {
+			*this = TimeLog{};
+			width_ = params.width;
+			height_ = params.height;
+			grid_ = grid;
+		}
+		sum_ += ms;
+		most_ = std::max(most_, ms);
+		if (++count_ < next_) return;
+		const Stepping s = make_stepping(params);
+		log::info(L"計算の時間：1フレーム 平均 %.2f ms、最大 %.2f ms（%d フレーム、画面 %dx%d、升目 %dx%d、分割 %d）", sum_ / count_, most_, count_, width_, height_,
+				  grid_.nx, grid_.ny, s.substeps);
+		sum_ = most_ = 0.0;
+		count_ = 0;
+		next_ = kLater;
+	}
+
+private:
+	static constexpr int kFirst = 120, kLater = 1200;  // 最初は早めに、あとはたまに
+	int width_ = 0, height_ = 0;
+	Grid grid_;
+	double sum_ = 0.0, most_ = 0.0;
+	int count_ = 0, next_ = kFirst;
+};
+
 struct Instance {
-	int64_t effect_id = 0;
-	sim::Painter painter;
+	sim::Simulation simulation;
+	sim::Look look;
+	TimeLog times;
 	bool failed = false;  // 同じ失敗を毎フレームログに出さない
-#if F2D_DIAG
-	diag::FluidState diag;
-#endif
 };
 
-struct Color {
-	float v[4];	 // 乗算済みアルファ
-};
-
-Color screen_color() {
-	const auto& ui = ui::fluid();
-	const PIXEL_RGBA c = ui.source[0].color->value.get_color();
-	const float gain = static_cast<float>(ui.exposure->value) / 255.0f;	 // 1を超えてもよい
-	return { { static_cast<float>(c.r) * gain, static_cast<float>(c.g) * gain, static_cast<float>(c.b) * gain, 1.0f } };
+double cell_size(int choice) {
+	switch (choice) {
+	case ui::kSimQuarter: return 4.0;
+	case ui::kSimFull: return 1.0;
+	case ui::kSimDouble: return 0.5;
+	default: return 2.0;
+	}
 }
 
-bool paint(ID3D11Texture2D* target, Instance& inst, const Color& color, std::wstring& error) {
+SimParams read_params(const SCENE_INFO& scene) {
+	const auto& ui = ui::fluid();
+	const auto& source = ui.source[0];
+	SimParams p;
+	p.width = scene.width;
+	p.height = scene.height;
+	p.rate = scene.rate;
+	p.scale = scene.scale;
+	p.cell = cell_size(ui.sim_size->value);
+	p.substeps = ui.substeps->value;
+	p.preroll = ui.preroll->value;
+	p.buoyancy = ui.buoyancy->value / 100.0;
+	p.cooling = ui.cooling->value;
+	p.source.x = source.x->value;
+	p.source.y = source.y->value;
+	p.source.size = source.size->value;
+	p.source.blur = source.blur->value;
+	p.source.heat = source.heat->value / 100.0;
+	return p;
+}
+
+// S1の前半では煙がまだないので、「結果」でも流速を出す
+sim::View read_view() {
+	switch (ui::fluid().view->value) {
+	case ui::kViewPressure: return sim::View::Pressure;
+	case ui::kViewHeat: return sim::View::Heat;
+	default: return sim::View::Velocity;
+	}
+}
+
+bool paint(ID3D11Texture2D* target, Instance& inst, const SimParams& params, int frame, std::wstring& error) {
 	if (!target) {
 		error = L"オブジェクトの画像がない";
 		return false;
 	}
-	sim::ComPtr<ID3D11Device> device;
-	target->GetDevice(&device);
+	sim::ComPtr<ID3D11Device> d3d;
+	target->GetDevice(&d3d);
 	const std::lock_guard lock(gpu().mutex);
-	if (!gpu().device.attach(device.Get(), error)) return false;
-	const sim::StateScope scope(gpu().device);
-	const auto how = sim::Painter::can_write(target) ? sim::Handover::Direct : sim::Handover::Copy;
-	return inst.painter.fill(gpu().device, target, color.v, how, error);
+	auto& device = gpu().device;
+	if (!device.attach(d3d.Get(), error)) return false;
+	const sim::StateScope scope(device);
+	if (!inst.simulation.advance(device, params, frame, error)) return false;
+	for (const double ms : inst.simulation.take_times()) inst.times.add(ms, params, inst.simulation.solver().grid());
+	return inst.look.draw(device, inst.simulation.solver(), inst.simulation.state(), read_view(), target, error);
 }
 
 bool draw(FILTER_PROC_VIDEO* video) {
 	auto* inst = static_cast<Instance*>(video->userdata);
 	const int w = video->scene->width, h = video->scene->height;
 	if (!inst || w <= 0 || h <= 0) return false;
-#if F2D_DIAG
-	const diag::CallScope call(video, diag::Effect::Fluid);
-#endif
-	Color color = screen_color();
-#if F2D_DIAG
-	diag::override_color(color.v);
-#endif
 	video->set_image_data(nullptr, w, h);
 	std::wstring error;
-	const bool ok = paint(video->get_image_texture2d(), *inst, color, error);
+	const bool ok = paint(video->get_image_texture2d(), *inst, read_params(*video->scene), video->object->frame, error);
 	if (!ok) {
 		if (!inst->failed) log::error(L"流体を描けない：%ls", error.c_str());
 		video->clear_image_resource(L"object", PIXEL_RGBA(0, 0, 0, 0));
 	}
 	inst->failed = !ok;
-#if F2D_DIAG
-	diag::fluid_frame(video, inst->diag);
-#endif
 	return true;
 }
 
@@ -87,20 +133,9 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
 	}
 }
 
-void* func_create(int64_t effect_id) {
-	auto* inst = new Instance();
-	inst->effect_id = effect_id;
-#if F2D_DIAG
-	diag::on_create(diag::Effect::Fluid, effect_id);
-#endif
-	return inst;
-}
+void* func_create(int64_t) { return new Instance(); }
 
-void func_destroy(int64_t effect_id, void* userdata) {
-	(void)effect_id;
-#if F2D_DIAG
-	diag::on_destroy(diag::Effect::Fluid, effect_id);
-#endif
+void func_destroy(int64_t, void* userdata) {
 	const std::lock_guard lock(gpu().mutex);  // GPUの物を描画の途中で放さない
 	delete static_cast<Instance*>(userdata);
 }

@@ -1,0 +1,135 @@
+#include "sim/solver.h"
+
+#include <cstdint>
+
+#include "shaders/advect_heat_cs.h"
+#include "shaders/advect_velocity_cs.h"
+#include "shaders/correct_heat_cs.h"
+#include "shaders/correct_velocity_cs.h"
+#include "shaders/divergence_cs.h"
+#include "shaders/emit_cs.h"
+#include "shaders/force_cs.h"
+#include "shaders/project_cs.h"
+
+namespace f2d::sim {
+
+namespace {
+
+constexpr double kBuoyancy = 600.0;	 // 上がる力100%・熱100%のときの加速（px/秒²）
+
+// fluid.hlsli の Step と同じ並び
+struct StepConstants {
+	int32_t cells[2];
+	float cell, dt;
+	float origin[2];
+	float buoyancy, heat_keep;
+	float source[2];
+	float source_radius, source_blur;
+	float source_heat;
+	float unused[3];
+};
+static_assert(sizeof(StepConstants) == 64);
+
+UINT groups_x(const Device::Texture& t) { return groups_of(t.width); }
+UINT groups_y(const Device::Texture& t) { return groups_of(t.height); }
+
+bool create_velocity(Device& device, const Grid& g, Device::Texture& out, std::wstring& error) {
+	return device.create_texture(static_cast<UINT>(g.nx + 1), static_cast<UINT>(g.ny + 1), DXGI_FORMAT_R32G32_FLOAT, out, error);
+}
+bool create_heat(Device& device, const Grid& g, Device::Texture& out, std::wstring& error) {
+	return device.create_texture(static_cast<UINT>(g.nx), static_cast<UINT>(g.ny), DXGI_FORMAT_R16G16_FLOAT, out, error);
+}
+
+} // namespace
+
+bool FluidState::create(Device& device, const Grid& grid, std::wstring& error) {
+	return create_velocity(device, grid, velocity, error) && create_heat(device, grid, heat, error);
+}
+
+void FluidState::clear(Device& device) const {
+	const float zero[4] = {};
+	device.context()->ClearUnorderedAccessViewFloat(velocity.uav.Get(), zero);
+	device.context()->ClearUnorderedAccessViewFloat(heat.uav.Get(), zero);
+}
+
+bool Solver::prepare(Device& device, const Grid& grid, std::wstring& error) {
+	for (auto& t : velocity_)
+		if (!create_velocity(device, grid, t, error)) return false;
+	for (auto& t : heat_)
+		if (!create_heat(device, grid, t, error)) return false;
+	if (!multigrid_.prepare(device, grid, error)) return false;
+	grid_ = grid;
+	return device.create_compute(g_emit_cs, sizeof(g_emit_cs), emit_, error) && device.create_compute(g_force_cs, sizeof(g_force_cs), force_, error) &&
+		   device.create_compute(g_divergence_cs, sizeof(g_divergence_cs), divergence_, error) &&
+		   device.create_compute(g_project_cs, sizeof(g_project_cs), project_, error) &&
+		   device.create_compute(g_advect_velocity_cs, sizeof(g_advect_velocity_cs), advect_velocity_, error) &&
+		   device.create_compute(g_correct_velocity_cs, sizeof(g_correct_velocity_cs), correct_velocity_, error) &&
+		   device.create_compute(g_advect_heat_cs, sizeof(g_advect_heat_cs), advect_heat_, error) &&
+		   device.create_compute(g_correct_heat_cs, sizeof(g_correct_heat_cs), correct_heat_, error);
+}
+
+bool Solver::set_params(Device& device, const SimParams& p, std::wstring& error) {
+	stepping_ = make_stepping(p);
+	StepConstants c{};
+	c.cells[0] = grid_.nx;
+	c.cells[1] = grid_.ny;
+	c.cell = static_cast<float>(grid_.cell);
+	c.dt = static_cast<float>(stepping_.dt);
+	c.origin[0] = static_cast<float>(grid_.left);
+	c.origin[1] = static_cast<float>(grid_.top);
+	c.buoyancy = static_cast<float>(p.buoyancy * kBuoyancy);
+	c.heat_keep = 1.0f;
+	c.source[0] = static_cast<float>(p.width * 0.5 + p.source.x);
+	c.source[1] = static_cast<float>(p.height * 0.5 + p.source.y);
+	c.source_radius = static_cast<float>(p.source.size * 0.5);
+	c.source_blur = static_cast<float>(p.source.blur);
+	c.source_heat = static_cast<float>(p.source.heat);
+	if (!device.create_constants(&c, sizeof(c), step_constants_, error)) return false;
+	c.heat_keep = static_cast<float>(keep_ratio(p.cooling, stepping_.frame_time));
+	return device.create_constants(&c, sizeof(c), last_constants_, error);
+}
+
+// 発生源の熱と、上がる力を足す：state → heat_[0]、velocity_[0]
+void Solver::add_forces(Device& device, const FluidState& state) {
+	ID3D11Buffer* const c = step_constants_.Get();
+	run(device, { emit_.Get(), { c }, { state.heat.srv.Get() }, heat_[0].uav.Get(), groups_x(heat_[0]), groups_y(heat_[0]) });
+	run(device, { force_.Get(), { c }, { state.velocity.srv.Get(), heat_[0].srv.Get() }, velocity_[0].uav.Get(), groups_x(velocity_[0]), groups_y(velocity_[0]) });
+}
+
+void Solver::solve_pressure(Device& device) {
+	const auto& right = multigrid_.right();
+	run(device, { divergence_.Get(), { step_constants_.Get() }, { velocity_[0].srv.Get() }, right.uav.Get(), groups_x(right), groups_y(right) });
+	multigrid_.solve(device);
+}
+
+const Device::Texture& Solver::next_pressure(Device& device, const FluidState& state) {
+	add_forces(device, state);
+	solve_pressure(device);
+	return multigrid_.pressure();
+}
+
+const Device::Texture& Solver::forced(Device& device, const FluidState& state) {
+	add_forces(device, state);
+	return velocity_[0];
+}
+
+void Solver::step_frame(Device& device, FluidState& state) {
+	const auto pass = [&](const ComPtr<ID3D11ComputeShader>& shader, ID3D11Buffer* constants, const Device::Texture& out, const auto&... in) {
+		run(device, { shader.Get(), { constants }, { in.srv.Get()... }, out.uav.Get(), groups_x(out), groups_y(out) });
+	};
+	auto& [forced, flow] = velocity_;  // flow：わき出しのない流れ
+	auto& [heat, heat_moved] = heat_;
+	auto& velocity_moved = forced;	   // 力を足した流速は、圧力を引いたら要らない
+	for (int i = 0; i < stepping_.substeps; i++) {
+		ID3D11Buffer* const c = i + 1 == stepping_.substeps ? last_constants_.Get() : step_constants_.Get();
+		add_forces(device, state);
+		solve_pressure(device);
+		pass(project_, c, flow, forced, multigrid_.pressure());
+		pass(advect_velocity_, c, velocity_moved, flow);
+		pass(correct_velocity_, c, state.velocity, flow, velocity_moved);
+		pass(advect_heat_, c, heat_moved, flow, heat);
+		pass(correct_heat_, c, state.heat, flow, heat, heat_moved);
+	}
+}
+
+} // namespace f2d::sim
