@@ -15,14 +15,17 @@ cbuffer Step : register(b0) {
 	float source_radius;  // px
 	float source_blur;	  // 縁のぼかしの幅（px）
 	float source_heat;
-	float3 unused;
+	float source_smoke;
+	float smoke_keep;	// 残す煙の割合（消える）
+	float texel;		// 煙の画像の1画素の大きさ（px）
 };
 
 static const float kMaxSpeed = 20000.0;	 // 流速の上限（px/秒）
-static const float kMaxAmount = 100.0;	 // 熱の上限
+static const float kMaxAmount = 100.0;	 // 熱と煙の上限
 
 // NaN と無限大を0にする（fxc の最適化で消えないように、ビットで見る）
-float2 finite(float2 v) { return (asuint(v) & 0x7f800000u) == 0x7f800000u ? 0.0 : v; }
+float4 finite(float4 v) { return (asuint(v) & 0x7f800000u) == 0x7f800000u ? 0.0 : v; }
+float2 finite(float2 v) { return finite(v.xyxy).xy; }
 
 // まわりの4つ（左上・右上・左下・右下）を混ぜる
 float2 blend(float2 a, float2 b, float2 c, float2 d, float2 f) { return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y); }

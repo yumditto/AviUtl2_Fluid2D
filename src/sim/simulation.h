@@ -13,7 +13,7 @@ namespace f2d::sim {
 class Simulation {
 public:
 	// frame（始まりが0）の状態にする。StateScope の中で呼ぶ
-	// 続きなら足りない分だけ進め、設定が変わったときと前に戻るときは、始めから計算し直す（控えはS1の後半とS2で入れる）
+	// いちばん近い控えか、今の続きから計算する。設定が変わったときは、始めから計算し直す
 	bool advance(Device& device, const SimParams& params, int frame, std::wstring& error);
 
 	const FluidState& state() const { return state_; }
@@ -24,7 +24,17 @@ public:
 	std::vector<double> take_times() { return std::exchange(times_, {}); }
 
 private:
+	// 何フレーム目まで計算した状態かと、その状態。GPUのメモリに置く
+	struct Saved {
+		int done;
+		FluidState state;
+	};
+	static constexpr int kInterval = 30;  // 控えを残す間隔の始めの値（フレーム）
+	static constexpr size_t kSavedBytes = 400'000'000;	// 控えの合計の上限の目安（S2で設定の値にする）
+
 	bool restart(Device& device, const SimParams& params, std::wstring& error);
+	void jump(Device& device, int target);  // target 以前で、いちばん後ろの控えに移る。なければ始めに戻る
+	void save(Device& device);
 
 	SimParams params_;
 	Solver solver_;
@@ -35,6 +45,8 @@ private:
 	int generation_ = 0;  // 作ったときのデバイスの世代。0なら、まだ作っていない
 	int done_ = 0;		  // 始まる前の分も入れて、計算したフレームの数
 	long long computed_ = 0;
+	std::vector<Saved> saved_;	// 前から順
+	int interval_ = kInterval;	// いっぱいになるたびに、1つおきに捨てて2倍に広げる
 };
 
 } // namespace f2d::sim

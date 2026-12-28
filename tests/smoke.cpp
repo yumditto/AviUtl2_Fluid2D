@@ -222,7 +222,8 @@ bool run(const wchar_t* path) {
 	}
 	const auto& last = played.rbegin()->second;
 	check(last.size() == static_cast<size_t>(kWidth * kHeight * 4), "流体の大きさは画面と同じ");
-	check(std::any_of(last.begin(), last.end(), [](float v) { return v > 0.1f && v < 1.0f; }), "何か描かれている");
+	const size_t source = (static_cast<size_t>(kHeight / 2 + 50) * kWidth + kWidth / 2) * 4;  // 発生源の真ん中
+	check(last[source] > 0.9f && last[source + 3] > 0.9f && last[3] == 0.0f, "発生源に煙があり、隅は透明");
 	check(played.begin()->second != last, "時間がたつと変わる");
 	check(logged({ "計算の時間", "320x180", "分割 1" }), "計算の時間のログ");
 	// 戻っても、別の順でも同じ絵
@@ -232,7 +233,16 @@ bool run(const wchar_t* path) {
 	check(draw(0, played.rbegin()->first, other) == last, "途中から描いて同じ絵");
 	g_tables[0]->func_destroy(13, other);
 
+	// 色を変える
+	auto* color = item<FILTER_ITEM_COLOR>(0, L"発生源1::色");
+	color->value.code = 0xff0000;
+	const auto red = draw(0, played.rbegin()->first, fluid);
+	check(red[source] == last[source] && red[source + 1] == 0.0f && red[source + 3] == last[source + 3], "発生源の色");
+	color->value.code = 0xffffff;
+
 	// 表示を変える
+	view->value = 1;
+	check(draw(0, played.rbegin()->first, fluid)[3] == 1.0f, "流速の表示");
 	view->value = 2;
 	const auto pressure = draw(0, played.rbegin()->first, fluid);
 	view->value = 3;

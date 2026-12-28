@@ -46,6 +46,7 @@ target_include_directories(f2dcore PUBLIC src)
 if(WIN32)
 	set(F2D_SHADERS
 		advect_heat_cs
+		advect_smoke_cs
 		advect_velocity_cs
 		correct_heat_cs
 		correct_velocity_cs
@@ -57,6 +58,7 @@ if(WIN32)
 		mg_restrict_cs
 		mg_smooth_cs
 		project_cs
+		smoke_cs
 		view_cs
 	)
 	set(F2D_SHADER_DIR ${F2D_GENERATED}/shaders)
