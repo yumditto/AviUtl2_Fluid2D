@@ -1,0 +1,15 @@
+Fluid2D v{version}
+
+煙・炎・インク・絵の具などの2D流体を、画面の中だけで作るプラグインです（Fluid2D は仮の名前です）。
+今は開発中の「S0：土台」です。流体の計算はまだ入っていません。
+
+■ 使い方
+・メディアオブジェクトの「流体」：画面と同じ大きさの単色の絵を出します。
+・フィルタ効果の「流体化」：元の絵をそのまま出します。
+・確かめる手順：https://github.com/yumditto/AviUtl2_Fluid2D/blob/main/docs/06_実機確認.md
+
+■ 必要な物
+・AviUtl ExEdit2 v2.1.24
+
+■ ライセンス
+・MIT License（Copyright (c) 2026 yumditto）。一緒に入る LICENSES.txt を見てください。

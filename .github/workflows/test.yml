@@ -1,0 +1,28 @@
+# Linux で、GPUを使わない部分のテストと、設定項目の検査を動かす
+name: test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: ビルドとテスト
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j
+          ctest --test-dir build --output-on-failure
+
+      - name: 計算の部分が AviUtl2 の SDK を読んでいないか
+        run: |
+          if grep -rnE '#include.*(filter2|plugin2|cache2|logger2|config2|plugin/|sdk\.h)' src/core src/sim; then exit 1; fi
+          if grep -rnE '#include.*(windows\.h|d3d11|sim/)' src/core; then exit 1; fi
