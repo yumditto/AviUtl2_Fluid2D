@@ -89,7 +89,6 @@ struct Redraw {
 	int method = 0;
 	bool called = false;
 	int draws_before = 0;
-	Clock::time_point begin;
 };
 Redraw g_redraw;	 // メインスレッドだけで使う
 
@@ -125,7 +124,6 @@ void start_method(int method) {
 	r.method = method;
 	r.called = false;
 	r.draws_before = g_fluid_draws;
-	r.begin = Clock::now();
 	g_redraw_method = method;  // 描かれたら、この方法の色になる
 	EDIT_HANDLE* h = host().edit;
 	if (method == 3) {
