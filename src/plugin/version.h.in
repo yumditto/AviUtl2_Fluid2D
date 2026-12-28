@@ -1,0 +1,4 @@
+// CMake が作る（src/plugin/version.h.in から）
+#pragma once
+#define F2D_PRODUCT_TITLE L"@F2D_PRODUCT_TITLE@"
+#define F2D_VERSION_STRING L"@F2D_VERSION@"

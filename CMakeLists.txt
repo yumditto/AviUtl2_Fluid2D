@@ -1,0 +1,134 @@
+cmake_minimum_required(VERSION 3.21)
+project(Fluid2D LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# 公開名（仮）：ファイル名に使う英字と、画面とログに出す名前
+# 効果の名前「流体」「流体化」は、公開名が決まっても変えない（docs/04）
+set(F2D_PRODUCT "Fluid2D")
+set(F2D_PRODUCT_TITLE "Fluid2D")
+# 版は aviutl2.toml の version に書く（ほかの場所には書かない）
+file(STRINGS aviutl2.toml F2D_TOML_VERSION REGEX "^version = \"")
+string(REGEX REPLACE "^version = \"([^\"]+)\".*" "\\1" F2D_TOML_VERSION "${F2D_TOML_VERSION}")
+set(F2D_VERSION "${F2D_TOML_VERSION}" CACHE STRING "プラグインの版（aviutl2-cli の AU2_PROJECT_VERSION を渡す）")
+option(F2D_BUILD_PLUGIN "AviUtl2 プラグインを作る（Windows のみ）" ${WIN32})
+option(F2D_BUILD_TESTS "テストを作る" ON)
+option(F2D_DIAG "SDK の動きを確かめる診断ログを入れる（S0 では入れたまま配る）" ON)
+option(F2D_FAKE_SHADERS "fxc なしで中身のないシェーダーを入れる（コンパイル確認専用。動かない）" OFF)
+
+if(MSVC)
+	set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+	add_compile_options(/utf-8 /W4 /permissive- /EHsc /MP)
+	add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
+else()
+	add_compile_options(-Wall -Wextra)
+endif()
+if(MINGW)
+	add_link_options(-static)
+endif()
+
+set(F2D_GENERATED ${CMAKE_BINARY_DIR}/generated)
+configure_file(src/plugin/version.h.in ${F2D_GENERATED}/f2d_version.h @ONLY)
+
+#----------------------------------------------------------------------
+# core：OSにもGPUにも依存しない部分
+add_library(f2dcore STATIC
+	src/core/alias.cpp
+	src/core/frame_order.cpp
+	src/core/half.cpp
+)
+target_include_directories(f2dcore PUBLIC src)
+
+#----------------------------------------------------------------------
+# sim：D3D11 の計算シェーダー。AviUtl2 には依存しない
+if(WIN32)
+	set(F2D_SHADERS
+		count_cs
+		fill_cs
+	)
+	set(F2D_SHADER_DIR ${F2D_GENERATED}/shaders)
+	file(MAKE_DIRECTORY ${F2D_SHADER_DIR})
+
+	if(NOT F2D_FAKE_SHADERS AND NOT FXC)
+		file(GLOB _fxc_candidates "C:/Program Files (x86)/Windows Kits/10/bin/10.*/x64/fxc.exe")
+		if(_fxc_candidates)
+			list(SORT _fxc_candidates)
+			list(REVERSE _fxc_candidates)
+			list(GET _fxc_candidates 0 _fxc_latest)
+		endif()
+		find_program(FXC NAMES fxc fxc.exe HINTS ENV WindowsSdkVerBinPath PATH_SUFFIXES x64)
+		if(NOT FXC AND _fxc_latest)
+			set(FXC ${_fxc_latest} CACHE FILEPATH "fxc" FORCE)
+		endif()
+		if(NOT FXC)
+			message(FATAL_ERROR "fxc.exe が見つかりません（Windows SDK が必要）。-DFXC=... で指定してください")
+		endif()
+		message(STATUS "fxc: ${FXC}")
+	endif()
+
+	set(F2D_SHADER_HEADERS)
+	file(GLOB F2D_SHADER_INCLUDES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/shaders/*.hlsli)
+	foreach(name ${F2D_SHADERS})
+		set(src ${CMAKE_SOURCE_DIR}/src/shaders/${name}.hlsl)
+		set(out ${F2D_SHADER_DIR}/${name}.h)
+		if(F2D_FAKE_SHADERS)
+			file(WRITE ${out} "#pragma once\nconst BYTE g_${name}[] = { 0 };\n")
+		else()
+			add_custom_command(
+				OUTPUT ${out}
+				COMMAND ${FXC} /nologo /T cs_5_0 /E csmain /O3 /WX /I ${CMAKE_SOURCE_DIR}/src/shaders /Vn g_${name} /Fh ${out} ${src}
+				DEPENDS ${src} ${F2D_SHADER_INCLUDES}
+				COMMENT "fxc ${name}.hlsl"
+				VERBATIM)
+		endif()
+		list(APPEND F2D_SHADER_HEADERS ${out})
+	endforeach()
+
+	add_library(f2dsim STATIC
+		src/sim/device.cpp
+		src/sim/painter.cpp
+		src/sim/state_check.cpp
+		${F2D_SHADER_HEADERS}
+	)
+	target_include_directories(f2dsim PUBLIC src PRIVATE ${F2D_GENERATED})
+	target_compile_definitions(f2dsim PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+	target_link_libraries(f2dsim PUBLIC f2dcore)
+endif()
+
+#----------------------------------------------------------------------
+# プラグイン（.aux2 = DLL）
+if(F2D_BUILD_PLUGIN)
+	set(F2D_DIAG_SOURCES)
+	if(F2D_DIAG)
+		set(F2D_DIAG_SOURCES
+			src/plugin/diag.cpp
+			src/plugin/diag_auto.cpp
+			src/plugin/diag_rebuild.cpp
+		)
+	endif()
+	add_library(f2dplugin SHARED
+		src/plugin/buttons.cpp
+		src/plugin/fluid_object.cpp
+		src/plugin/fluidize.cpp
+		src/plugin/host.cpp
+		src/plugin/items.cpp
+		src/plugin/log.cpp
+		src/plugin/main.cpp
+		${F2D_DIAG_SOURCES}
+	)
+	set_target_properties(f2dplugin PROPERTIES OUTPUT_NAME ${F2D_PRODUCT} PREFIX "")
+	target_include_directories(f2dplugin PRIVATE src ${F2D_GENERATED})
+	# SDKのヘッダーの警告は出さない
+	target_include_directories(f2dplugin SYSTEM PRIVATE third_party/aviutl2_sdk)
+	target_compile_definitions(f2dplugin PRIVATE F2D_DIAG=$<BOOL:${F2D_DIAG}>)
+	target_link_libraries(f2dplugin PRIVATE f2dsim dxgi)
+endif()
+
+#----------------------------------------------------------------------
+# テスト
+if(F2D_BUILD_TESTS)
+	enable_testing()
+	add_subdirectory(tests)
+endif()

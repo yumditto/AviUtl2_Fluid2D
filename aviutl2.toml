@@ -1,0 +1,45 @@
+#:schema ./.aviutl2-cli/aviutl2.schema.json
+# aviutl2-cli（https://github.com/sevenc-nanashi/aviutl2-cli）の設定
+# ビルドとパッケージ作成：au2 release   （CI では .github/workflows/build.yml が実行する）
+
+[project]
+id = "Fluid2D"
+name = "Fluid2D"
+version = "0.0.2"
+
+[build_group]
+cmake_debug = [
+  "cmake -S . -B build -A x64 -DF2D_BUILD_TESTS=OFF -DF2D_VERSION=%AU2_PROJECT_VERSION%",
+  "cmake --build build --config Debug",
+]
+cmake_release = [
+  "cmake -S . -B build -A x64 -DF2D_BUILD_TESTS=OFF -DF2D_VERSION=%AU2_PROJECT_VERSION%",
+  "cmake --build build --config Release",
+]
+
+[artifacts.plugin]
+destination = "Plugin/Fluid2D/Fluid2D.aux2"
+
+[artifacts.plugin.profiles.debug]
+build = { group = "cmake_debug" }
+source = "build/Debug/Fluid2D.dll"
+
+[artifacts.plugin.profiles.release]
+build = { group = "cmake_release" }
+source = "build/Release/Fluid2D.dll"
+
+# 著作権表示（MIT の条件）。プラグインと一緒に入れる
+[artifacts.licenses]
+source = "package/LICENSES.txt"
+destination = "Plugin/Fluid2D/LICENSES.txt"
+
+[development]
+aviutl2_version = "latest"
+
+[release]
+package_template = "package/package.txt"
+package_id = "Fluid2D"
+package_name = "Fluid2D"
+package_information = "Fluid2D v{version} By yumditto"
+uninstall_subfolder_file = true
+zip_name = "Fluid2D-v{version}"
