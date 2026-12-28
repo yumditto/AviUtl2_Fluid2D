@@ -88,6 +88,10 @@ int main(int argc, char** argv) {
 			if (!look.draw(device, simulation.solver(), simulation.state(), view, look_params, target.texture.Get(), error)) return fail(error);
 			Pixels pixels;
 			if (!read_texture(device, target.texture.Get(), pixels, error)) return fail(error);
+			for (size_t i = 0; i < pixels.values.size(); i += 4) {	 // PNG は乗算しないアルファ
+				float* const v = &pixels.values[i];
+				for (int c = 0; c < 3 && v[3] > 0.0f; c++) v[c] /= v[3];
+			}
 			std::vector<unsigned char> bytes(pixels.values.size());
 			std::transform(pixels.values.begin(), pixels.values.end(), bytes.begin(), [](float v) { return static_cast<unsigned char>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)); });
 			char number[16];
