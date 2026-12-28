@@ -104,7 +104,7 @@ if(F2D_BUILD_PLUGIN)
 	if(F2D_DIAG)
 		set(F2D_DIAG_SOURCES
 			src/plugin/diag.cpp
-			src/plugin/diag_buttons.cpp
+			src/plugin/diag_auto.cpp
 			src/plugin/diag_rebuild.cpp
 		)
 	endif()

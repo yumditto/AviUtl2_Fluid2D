@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "core/alias.h"
 #include "core/half.h"
 #include "sdk.h"
 
@@ -42,6 +43,7 @@ std::string narrow(const std::wstring& w) {
 
 std::vector<std::string> g_log;
 int g_log_errors = 0;
+std::wstring g_copied;	// 「まとめて調べる」がクリップボードに入れた物
 
 void on_log(LOG_HANDLE*, LPCWSTR text) { g_log.push_back(narrow(text)); }
 void on_log_error(LOG_HANDLE*, LPCWSTR text) {
@@ -120,24 +122,57 @@ Color center(ID3D11Texture2D* texture) {
 }
 
 //----------------------------------------------------------------------
-// 編集データ。「流体」はレイヤー0の 30〜149 フレーム。相手（図形）はレイヤー1で、サイズが動く
+// 編集データ。「流体」はレイヤー0の 30〜149 フレーム、動画はレイヤー1。診断が置く物はその後ろに増える
 
-constexpr int kWidth = 320, kHeight = 180, kStart = 30, kEnd = 149;
-OBJECT_HANDLE const kSelf = reinterpret_cast<OBJECT_HANDLE>(0x100), kTarget = reinterpret_cast<OBJECT_HANDLE>(0x200), kEnded = reinterpret_cast<OBJECT_HANDLE>(0x300);
-EFFECT_HANDLE const kSelfEffect = reinterpret_cast<EFFECT_HANDLE>(0x101), kFigure = reinterpret_cast<EFFECT_HANDLE>(0x201), kBlur = reinterpret_cast<EFFECT_HANDLE>(0x202),
-					kOutput = reinterpret_cast<EFFECT_HANDLE>(0x203);
-const char* const kTargetAlias = "[Object]\r\nframe=0,299\r\n[Object.0]\r\neffect.name=図形\r\nサイズ=10.0,500.0,直線移動\r\n画像=C:\\Users\\someone\\secret.mp4\r\n"
-								 "[Object.1]\r\neffect.name=ぼかし\r\n範囲=5\r\n[Object.2]\r\neffect.name=標準描画\r\nX=0.0\r\n";
+constexpr int kWidth = 320, kHeight = 180, kStart = 30, kEnd = 149, kFps = 60;
+
+struct Object {
+	int64_t id;
+	int layer, start, end;
+	std::string alias;
+	std::vector<std::wstring> effects;
+	double progress(double object_frame) const { return object_frame / (end - start); }
+};
+std::map<int64_t, Object> g_objects;
+int64_t g_next_id = 1;
+std::string g_self_alias = "[Object]\r\nframe=30,149\r\n[Object.0]\r\neffect.name=流体\r\n";
+const char* const kMovieAlias = "[Object]\r\nframe=30,149\r\n[Object.0]\r\neffect.name=動画ファイル\r\n再生位置=0.000,2.000,再生範囲,0\r\n再生速度=100.00\r\n"
+								"ファイル=C:\\Users\\someone\\secret.mp4\r\n[Object.1]\r\neffect.name=標準描画\r\nX=0.0\r\n";
 
 FILTER_PLUGIN_TABLE* g_tables[2] = {};
 void (*g_state_event)(void*) = nullptr;
 int g_state = EDIT_HANDLE::EDIT_STATE_EDIT;
 int g_now = 0;	// シーンのフレーム
 int g_revision = 0;
-std::string g_self_alias = "[Object]\r\nframe=30,149\r\n[Object.0]\r\neffect.name=流体\r\n";
 EDIT_INFO g_info{};
 EDIT_SECTION g_edit{};
 std::function<void(int)> g_draw_fluid;	// フレームを指定して「流体」を描く
+
+OBJECT_HANDLE object_handle(int64_t id) { return reinterpret_cast<OBJECT_HANDLE>(static_cast<intptr_t>(id * 0x100)); }
+EFFECT_HANDLE effect_handle(int64_t id, int index) { return reinterpret_cast<EFFECT_HANDLE>(static_cast<intptr_t>(id * 0x100 + index + 1)); }
+Object* object_of(const void* handle) {
+	const auto i = g_objects.find(reinterpret_cast<intptr_t>(handle) / 0x100);
+	return i == g_objects.end() ? nullptr : &i->second;
+}
+size_t effect_index(EFFECT_HANDLE h) { return static_cast<size_t>(reinterpret_cast<intptr_t>(h) % 0x100 - 1); }
+const Object* object_at(int layer, double frame) {
+	for (const auto& [id, o] : g_objects)
+		if (o.layer == layer && frame >= o.start && frame <= o.end) return &o;
+	return nullptr;
+}
+
+int64_t add_object(const std::string& alias, int layer, int start, int length) {
+	Object o{ g_next_id++, layer, start, start + length - 1, alias, {} };
+	for (const auto& e : f2d::parse_alias(alias).effects) {
+		std::wstring w(64, L'\0');
+		w.resize(static_cast<size_t>(MultiByteToWideChar(CP_UTF8, 0, e.name.c_str(), -1, w.data(), 64)) - 1);
+		o.effects.push_back(w);
+	}
+	g_info.layer_max = std::max(g_info.layer_max, layer);
+	const int64_t id = o.id;
+	g_objects.emplace(id, std::move(o));
+	return id;
+}
 
 template <typename T>
 T* item(int table, const wchar_t* name) {
@@ -151,8 +186,12 @@ T* item(int table, const wchar_t* name) {
 }
 
 double source_x(double object_frame) { return -300.0 + object_frame * 7.0; }
-double target_size(double scene_frame) { return 10.0 + std::floor(scene_frame); }
-Color target_color(double size) { return { { static_cast<float>(size / 500.0), 0.5f, 0.25f, 1.0f } }; }
+
+// 物の絵：値から大きさが決まる1色の絵
+ComPtr<ID3D11Texture2D> picture(double value) { return create_image(std::max(static_cast<int>(value), 1), 20, { { 0.5f, 0.5f, 0.25f, 1.0f } }); }
+double figure_value(double size) { return size; }
+double text_value(double seconds) { return 10.0 + std::floor(seconds * 10.0) * 10.0; }	// 経った時間で文字が増える
+double movie_value(double seconds) { return 20.0 + seconds * 60.0; }
 
 void set_state(int state) {
 	g_state = state;
@@ -163,43 +202,62 @@ void setup_edit() {
 	auto& e = g_edit;
 	g_info.width = kWidth;
 	g_info.height = kHeight;
+	g_info.rate = kFps;
+	g_info.scale = 1;
 	e.info = &g_info;
-	e.get_object_alias = [](OBJECT_HANDLE o) -> LPCSTR { return o == kTarget ? kTargetAlias : g_self_alias.c_str(); };
-	e.get_object_layer_frame = [](OBJECT_HANDLE o) { return o == kTarget ? OBJECT_LAYER_FRAME{ 1, 0, 299 } : OBJECT_LAYER_FRAME{ 0, kStart, kEnd }; };
-	e.get_effect_handle = [](OBJECT_HANDLE o, int i) -> EFFECT_HANDLE {
-		const EFFECT_HANDLE target[] = { kFigure, kBlur, kOutput };
-		return o != kTarget ? (i == 0 ? kSelfEffect : nullptr) : i < 3 ? target[i] : nullptr;
+	add_object(g_self_alias, 0, kStart, kEnd - kStart + 1);
+	add_object(kMovieAlias, 1, kStart, kEnd - kStart + 1);
+	e.get_object_alias = [](OBJECT_HANDLE h) -> LPCSTR {
+		const Object* o = object_of(h);
+		return !o ? nullptr : o->id == 1 ? g_self_alias.c_str() : o->alias.c_str();
 	};
-	e.get_effect_name = [](EFFECT_HANDLE h) -> LPCWSTR { return h == kFigure ? L"図形" : h == kBlur ? L"ぼかし" : h == kOutput ? L"標準描画" : L"流体"; };
+	e.get_object_layer_frame = [](OBJECT_HANDLE h) {
+		const Object* o = object_of(h);
+		return OBJECT_LAYER_FRAME{ o->layer, o->start, o->end };
+	};
+	e.get_effect_handle = [](OBJECT_HANDLE h, int i) -> EFFECT_HANDLE {
+		const Object* o = object_of(h);
+		return o && i < static_cast<int>(o->effects.size()) ? effect_handle(o->id, i) : nullptr;
+	};
+	e.get_effect_name = [](EFFECT_HANDLE h) -> LPCWSTR { return object_of(h)->effects[effect_index(h)].c_str(); };
 	e.get_effect_type_flag = [](EFFECT_HANDLE h, int* type, int* flag) {
-		*type = h == kBlur ? EDIT_HANDLE::EFFECT_TYPE_FILTER : h == kOutput ? EDIT_HANDLE::EFFECT_TYPE_OUTPUT : EDIT_HANDLE::EFFECT_TYPE_INPUT;
+		*type = effect_index(h) == 0 ? EDIT_HANDLE::EFFECT_TYPE_INPUT : effect_index(h) == 1 ? EDIT_HANDLE::EFFECT_TYPE_OUTPUT : EDIT_HANDLE::EFFECT_TYPE_FILTER;
 		*flag = EDIT_HANDLE::EFFECT_FLAG_VIDEO;
 		return true;
 	};
 	e.get_effect_enable = [](EFFECT_HANDLE) { return true; };
 	// フレーム番号はオブジェクトの先頭から数える（本物がどちらかは #4 で確かめる）
 	e.get_effect_track_value = [](EFFECT_HANDLE h, LPCWSTR name, double frame, double* value) {
-		*value = h == kFigure ? target_size(frame) : std::wcscmp(name, L"発生源1::X") == 0 ? source_x(frame) : 1.0;
-		return h != kFigure || std::wcscmp(name, L"サイズ") == 0;
+		const Object* o = object_of(h);
+		if (o->id == 1) *value = std::wcscmp(name, L"発生源1::X") == 0 ? source_x(frame) : 1.0;
+		else if (std::wcscmp(name, L"サイズ") == 0) *value = 100.0 + 200.0 * o->progress(frame);
+		else *value = 0.0;	// 「再生範囲」は始めの値が返る（1回目の実機のログ）
+		return true;
 	};
-	e.get_effect_item_value = [](EFFECT_HANDLE, LPCWSTR) -> LPCSTR { return "1.0"; };
-	e.set_effect_item_value = [](EFFECT_HANDLE, LPCWSTR, LPCSTR) { return true; };
-	e.find_object = [](int layer, int) { return layer == 0 ? kSelf : kTarget; };
-	e.find_effect = [](OBJECT_HANDLE, LPCWSTR) { return kSelfEffect; };
+	e.find_object = [](int layer, int frame) -> OBJECT_HANDLE {
+		for (const auto& [id, o] : g_objects)
+			if (o.layer == layer && o.end >= frame) return object_handle(id);
+		return nullptr;
+	};
+	e.find_effect = [](OBJECT_HANDLE h, LPCWSTR) { return effect_handle(object_of(h)->id, 0); };
+	e.create_object_from_alias = [](LPCSTR alias, int layer, int frame, int length) -> OBJECT_HANDLE {
+		return object_at(layer, frame) ? nullptr : object_handle(add_object(alias, layer, frame, length));
+	};
+	e.delete_object = [](OBJECT_HANDLE h) { g_objects.erase(object_of(h)->id); };
 	e.get_effect_data_value = [](EFFECT_HANDLE, LPCWSTR, void* data, int size) {
 		if (data) std::memcpy(data, &g_revision, static_cast<size_t>(size));
 		return static_cast<int>(sizeof(g_revision));
 	};
 	e.set_effect_data_value = [](EFFECT_HANDLE, LPCWSTR, void* data, int) {
 		std::memcpy(&g_revision, data, sizeof(g_revision));
-		g_draw_fluid(g_now);  // 設定が変わると描き直す本体のふり
 		return true;
 	};
-	e.set_cursor_layer_frame = [](int, int) {};
-	e.get_object_id = [](OBJECT_HANDLE) { return int64_t{ 1 }; };
+	e.set_cursor_layer_frame = [](int, int) { g_draw_fluid(kStart); };	 // 同じ位置でも描き直す（1回目の実機のログ）
+	e.get_object_id = [](OBJECT_HANDLE h) { return object_of(h)->id; };
 }
 
 EDIT_HANDLE g_handle{};
+bool g_scene_draws = true;	// rendering_scene_video で「流体」まで描かれるか
 void setup_handle() {
 	auto& h = g_handle;
 	h.get_edit_state = [] { return g_state; };
@@ -207,8 +265,12 @@ void setup_handle() {
 		f(param, &g_edit);
 		return true;
 	};
-	h.get_edit_info = [](EDIT_INFO* info, int size) { std::memcpy(info, &g_info, static_cast<size_t>(size)); };
-	h.rendering_scene_video = [](int, void*, void (*)(void*, int, const void*, int, int, int)) { return true; };
+	h.rendering_scene_video = [](int frame, void* param, void (*done)(void*, int, const void*, int, int, int)) {
+		if (g_scene_draws) g_draw_fluid(frame);
+		const PIXEL_RGBA pixel(0, 0, 0, 255);
+		done(param, frame, &pixel, 1, 1, 4);
+		return true;
+	};
 	h.rendering_object_video = [](OBJECT_HANDLE, int frame, bool, void* param, void (*done)(void*, int, const void*, int, int, int)) {
 		g_draw_fluid(frame);
 		const PIXEL_RGBA pixel(0, 0, 0, 255);
@@ -251,19 +313,23 @@ void setup_video() {
 	v.get_framebuffer_texture2d = [] { return g_framebuffer.Get(); };
 	v.get_output_image_param = [](OBJECT_HANDLE, double offset, OBJECT_IMAGE_PARAM* out, int) {
 		*out = OBJECT_IMAGE_PARAM{};
-		out->x = static_cast<float>(5.0 * (g_now + offset * 60.0));
+		out->x = static_cast<float>(5.0 * (g_now + offset * kFps));
 		out->sx = out->sy = out->sz = out->alpha = 1.0f;
 		return true;
 	};
 	v.get_image_object = [](int layer, double offset) -> OBJECT_HANDLE {
-		if (layer == 0) return g_now + offset * 60.0 >= kStart ? kSelf : nullptr;
-		if (layer == 1) return kTarget;
-		return layer == 2 && g_now + offset * 60.0 < 30.0 ? kEnded : nullptr;  // もう終わった物
+		const Object* o = object_at(layer, std::round(g_now + offset * kFps));
+		return o ? object_handle(o->id) : nullptr;
 	};
 	v.copy_image_resource = [](LPCWSTR dst, LPCWSTR src) {
 		if (std::wcsncmp(src, L"layer:", 6) == 0) {
-			const double size = target_size(g_now);
-			g_images[dst] = create_image(static_cast<int>(size), 20, target_color(size));
+			const Object* o = object_at(std::wcstol(src + 6, nullptr, 10), g_now);
+			if (!o) return false;
+			const double seconds = static_cast<double>(g_now - o->start) / kFps;
+			const std::wstring& name = o->effects[0];
+			g_images[dst] = picture(name == L"図形"		? figure_value(100.0 + 200.0 * o->progress(g_now - o->start))
+									: name == L"テキスト" ? text_value(seconds)
+														  : movie_value(seconds));
 			return true;
 		}
 		if (!image(src)) return false;
@@ -308,14 +374,16 @@ void setup_video() {
 	};
 	v.exec_effect = [](LPCWSTR name, EFFECT_ITEM_PARAM* params, int num, LPCWSTR resource) {
 		g_param.x = 12345.0f;  // 実行すると、今のオブジェクトの位置なども書きかわる
-		if (std::wcscmp(name, L"図形") != 0) return image(resource) != nullptr;
-		for (int i = 0; i < num; i++) {
-			if (std::wcscmp(params[i].name, L"サイズ") != 0) continue;
-			const double size = std::atof(params[i].value);
-			g_images[resource] = create_image(static_cast<int>(size), 20, target_color(size));
-			return true;
-		}
-		return false;
+		std::map<std::wstring, double> values;
+		for (int i = 0; i < num; i++) values[params[i].name] = std::atof(params[i].value);
+		// 時間で変わる入力は、今描いているオブジェクトの経過時間で作られるとみなす
+		const double seconds = static_cast<double>(g_now - kStart) / kFps;
+		const std::wstring effect = name;
+		if (effect == L"図形") g_images[resource] = picture(figure_value(values[L"サイズ"]));
+		else if (effect == L"テキスト") g_images[resource] = picture(text_value(seconds));
+		else if (effect == L"動画ファイル") g_images[resource] = picture(movie_value(values[L"再生位置"] + seconds * values[L"再生速度"] / 100.0));
+		else return image(resource) != nullptr;
+		return true;
 	};
 	v.draw_image_to_resource = [](LPCWSTR, LPCWSTR, float, float, float, float, float, float, float, float, float, float) { return true; };
 	v.draw_poly_to_resource = [](LPCWSTR, VERTEX_TYPE, const void*, int num, LPCWSTR) { return num == 16; };
@@ -326,7 +394,7 @@ void setup_video() {
 void set_frame(int frame, int layer, int64_t effect_id, void* userdata) {
 	g_scene.width = kWidth;
 	g_scene.height = kHeight;
-	g_scene.rate = 60;
+	g_scene.rate = kFps;
 	g_scene.scale = 1;
 	g_now = frame;
 	auto& o = g_object;
@@ -339,8 +407,8 @@ void set_frame(int frame, int layer, int64_t effect_id, void* userdata) {
 	o.layer = o.effect_layer = layer;
 	o.origin_frame = frame;
 	o.num = 1;
-	o.handle = kSelf;
-	o.effect_handle = kSelfEffect;
+	o.handle = object_handle(1);
+	o.effect_handle = effect_handle(1, 0);
 	g_param = OBJECT_IMAGE_PARAM{};
 	g_param.sx = g_param.sy = g_param.sz = g_param.alpha = 1.0f;
 	g_video.userdata = userdata;
@@ -355,7 +423,7 @@ T load(HMODULE dll, const char* name) {
 
 void press(int table, const wchar_t* button) {
 	auto* b = item<FILTER_ITEM_BUTTON>(table, button);
-	if (b) b->callback2(&g_edit, kSelf, g_tables[table]->name, button);
+	if (b) b->callback2(&g_edit, object_handle(1), g_tables[table]->name, button);
 }
 
 bool run(const wchar_t* path) {
@@ -434,7 +502,6 @@ bool run(const wchar_t* path) {
 	EXPECT_LOG("診断 #4]", "一致 20 / 20");
 	EXPECT_LOG("診断 #5]", "自分", "一致 20 / 20");
 	EXPECT_LOG("診断 #5]", "グループ制御あり");
-	EXPECT_LOG("診断 #6]", "相手", "一致 20 / 20");
 	EXPECT_LOG("診断 #12]", "320x180");
 	EXPECT_LOG("診断 #14]", "1を超える明るさが届いている");
 	EXPECT_LOG("診断 #16]", "流体 func_create", "=11");
@@ -446,26 +513,46 @@ bool run(const wchar_t* path) {
 	EXPECT_LOG("診断 #10]", "値=変わった、文字列=変わった");
 	check(center(image(L"object")).v[0] == 4.0f && center(image(L"object")).v[1] == 0.0f, "変えた色で描く");
 
-	// ボタン
-	press(0, L"診断::調べる");
-	EXPECT_LOG("診断 #4]", "トラックを読む時間");
-	EXPECT_LOG("診断 #6]", "1 個見つかり");
-	EXPECT_LOG("診断 #8]", "図形：", "(ファイル).mp4");
-	EXPECT_LOG("診断 #8]", "入力だけ", "→ 同じ");
-	EXPECT_LOG("診断 #8]", "フィルタ効果まで", "→ 同じ");
-	EXPECT_LOG("診断 #8]", "10 フレーム前を作り直す", "→ 同じ");
-	EXPECT_LOG("診断 #9]", "読めた 4x4");
-	EXPECT_LOG("診断 #14]", "ぼかし", "1を超えたまま");
-	press(0, L"診断::順に描かせる");
-	EXPECT_LOG("診断 #7]", "頼んだ 30-89（60 回）", "描かれた 60 回（順番 30-89");
-	press(0, L"診断::描き直しを頼む");
-	const HWND window = FindWindowExW(HWND_MESSAGE, nullptr, L"Fluid2DDiagnostics", nullptr);
-	check(window != nullptr, "描き直しを試す窓");
-	for (int i = 0; i < 6; i++) SendMessageW(window, WM_TIMER, 1, 0);  // 時間を待たずに進める
-	EXPECT_LOG("診断 #11]", "A ", "描かれた回数 0");
-	EXPECT_LOG("診断 #11]", "B ", "描かれた回数 1");
-	EXPECT_LOG("診断 #11]", "E ", "描かれた回数 0");
-	EXPECT_LOG("診断 #11] 終わり");
+	// まとめて調べる
+	const auto examine = [&] {
+		g_log.clear();
+		const size_t objects = g_objects.size();
+		press(0, L"診断::まとめて調べる");
+		check(g_objects.size() == objects + 3, "確かめる物を3つ置く");
+		const HWND window = FindWindowExW(HWND_MESSAGE, nullptr, L"Fluid2DDiagnostics", nullptr);
+		check(window != nullptr, "診断の窓");
+		for (int i = 0; i < 10; i++) SendMessageW(window, WM_TIMER, 1, 0);	// 時間を待たずに進める
+		check(g_objects.size() == objects, "置いた物を片付けた");
+		EXPECT_LOG("診断 #4] get_effect_track_value のフレーム番号：オブジェクト基準");
+		EXPECT_LOG("診断 #6] 図形の過去の位置", "一致 30 / 30", "読めない 0");
+		EXPECT_LOG("診断 #6] 先に終わる図形", "見つかった", "読めた（描いたときとの差 0.00）");
+		EXPECT_LOG("診断 #8] 図形：今の値で作る → 今の絵のまま", "フィルタ効果 1 / 1");
+		EXPECT_LOG("診断 #8] 図形：10フレーム前の値で作る → 過去の絵になった");
+		EXPECT_LOG("診断 #8] 1文字ずつ出る文字：10フレーム前の値で作る");
+		EXPECT_LOG("診断 #8] 相手のレイヤー：10フレーム前の値で作る → 今の絵のまま");
+		EXPECT_LOG("診断 #8] 相手のレイヤー：同じ秒と、再生速度0を渡す → 過去の絵になった");
+		EXPECT_LOG("診断 #8]", "動画ファイル：", "(ファイル).mp4");
+		EXPECT_LOG("診断 #9]", "読めた 15");
+		EXPECT_LOG("診断 #11]", "描かれた回数 1");
+		EXPECT_LOG("診断 #16]", "入れ物 1 個、変える前の入れ物を使い続けた");
+		EXPECT_LOG("結果をコピーしました");
+		check(!logged({ "someone" }), "ログにファイルのパスを出さない");
+	};
+	examine();
+	EXPECT_LOG("診断 #7] シーン全体", "受け付け 90");
+	check(center(image(L"object")).v[0] == 0.0f && center(image(L"object")).v[1] == 1.0f, "終わった印の緑");
+	if (OpenClipboard(nullptr)) {
+		if (const HANDLE h = GetClipboardData(CF_UNICODETEXT)) g_copied = static_cast<const wchar_t*>(GlobalLock(h));
+		CloseClipboard();
+	}
+	check(g_copied.find(L"本体の番号 2012400") != std::wstring::npos && g_copied.find(L"「まとめて調べる」を終わる") != std::wstring::npos, "コピーした中身");
+	// シーン全体では描かれないときは、自分のオブジェクトだけを描かせる
+	g_scene_draws = false;
+	examine();
+	EXPECT_LOG("診断 #7] 自分のオブジェクト", "受け付け 90");
+	g_draw_fluid(kStart);
+	check(center(image(L"object")).v[0] == 4.0f, "次に描かれると元の色に戻る");
+	g_log.clear();
 
 	// 参照フレーム、書き出し、位置の打ち消し
 	g_scene.flag = SCENE_INFO::FLAG_REFERENCE_FRAME;
@@ -476,7 +563,6 @@ bool run(const wchar_t* path) {
 	for (int frame = kStart; frame < kStart + 20; frame++) g_draw_fluid(frame);
 	set_state(EDIT_HANDLE::EDIT_STATE_EDIT);
 	EXPECT_LOG("診断 #3]", "書き出し中", "描画 20 回");
-	EXPECT_LOG("診断 #8] 書き出し中に調べる");
 	EXPECT_LOG("診断 #10]", "書き出し中も読めた");
 	item<FILTER_ITEM_CHECK>(1, L"診断::位置を打ち消す")->value = true;
 	set_frame(kStart, 0, 12, fluidize);
@@ -487,7 +573,6 @@ bool run(const wchar_t* path) {
 	check(drawn, "流体を描けた");
 	check(same_place, "診断のあとも、今のオブジェクトの位置は元のまま");
 	check(g_log_errors == 0, "エラーのログがない");
-	check(!logged({ "someone" }), "ログにファイルのパスを出さない");
 
 	g_tables[1]->func_destroy(12, fluidize);
 	g_tables[0]->func_destroy(11, fluid);
@@ -502,8 +587,10 @@ bool run(const wchar_t* path) {
 int wmain(int argc, wchar_t** argv) {
 	SetConsoleOutputCP(CP_UTF8);
 	const bool ran = argc > 1 && run(argv[1]);
-	if (!ran || g_failed || (argc > 2 && std::wcscmp(argv[2], L"--log") == 0))
+	if (!ran || g_failed || (argc > 2 && std::wcscmp(argv[2], L"--log") == 0)) {
+		std::printf("%s\n", narrow(g_copied).c_str());
 		for (const auto& line : g_log) std::printf("%s\n", line.c_str());
+	}
 	std::printf("%d ok, %d failed\n", g_passed, g_failed);
 	return ran && g_failed == 0 ? 0 : 1;
 }

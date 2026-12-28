@@ -5,6 +5,9 @@
 namespace f2d::log {
 
 void set_handle(LOG_HANDLE* handle);
+// 出したログの行を受け取る関数（診断用。nullptr でやめる）
+using Tap = void (*)(const wchar_t* line);
+void set_tap(Tap tap);
 
 // printf形式（ワイド文字）。先頭に [プラグインの名前] を付け、1024文字までに切る（SDKの制限）
 // verbose：動きや速さを詳しく追うための行

@@ -12,7 +12,7 @@
 #define F2D_DIAG 0
 #endif
 #if F2D_DIAG
-#include "diag_buttons.h"
+#include "diag_auto.h"
 #endif
 
 namespace f2d::ui {
@@ -292,9 +292,7 @@ struct Fluid {
 		b.group(L"診断（S0だけ）");
 		b.separator(L"診断");
 		diag.target_layer = b.track(Use::None, L"相手のレイヤー", 0.0, 0.0, 1000.0, 1.0, L"なし");
-		b.button(L"調べる", &diag::on_run_button);
-		b.button(L"順に描かせる", &diag::on_render_order_button);
-		b.button(L"描き直しを頼む", &diag::on_redraw_button);
+		b.button(L"まとめて調べる", &diag::on_auto_button);
 		diag.data = b.put<FILTER_ITEM_DATA<DiagData>>(ItemInfo::kData, Use::None, L"番号");
 #endif
 		b.finish();

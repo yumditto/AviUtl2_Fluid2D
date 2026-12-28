@@ -4,7 +4,6 @@
 #include <dxgi1_4.h>
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <mutex>
 #include <tuple>
@@ -20,9 +19,6 @@
 namespace f2d::diag {
 
 namespace {
-
-using Clock = std::chrono::steady_clock;
-double ms_since(Clock::time_point start) { return std::chrono::duration<double, std::milli>(Clock::now() - start).count(); }
 
 const wchar_t* effect_label(Effect e) { return e == Effect::Fluid ? L"流体" : L"流体化"; }
 const wchar_t* state_label(int state) {
@@ -48,6 +44,7 @@ struct Calls {
 	int last_normal = -1;
 	std::wstring scene;	 // 最後にログへ出した画面の大きさ
 	int scene_logs = 0;
+	int totals[3] = {};	 // 起動してからの回数（編集中・再生中・書き出し中）
 };
 Calls g_calls;
 
@@ -308,28 +305,25 @@ std::wstring pose_text(const OBJECT_IMAGE_PARAM& p) {
 	return b;
 }
 
-// 出力項目の過去の位置（#5・#6）。handle が nullptr なら自分
-void check_pose(FILTER_PROC_VIDEO* video, OBJECT_HANDLE handle, const wchar_t* label, const wchar_t* number, PastCheck& check, bool& failed) {
+// 自分の出力項目の、過去の位置（#5）
+void check_pose(FILTER_PROC_VIDEO* video, FluidState& s) {
 	if (!video->get_output_image_param) return;
-	const int frame = video->object->frame + video->object->frame_s;
+	const int frame = video->object->frame + video->object->frame_s, back = frame - PastCheck::kBack;
 	const double frame_seconds = static_cast<double>(video->scene->scale) / std::max(video->scene->rate, 1);
 	OBJECT_IMAGE_PARAM now{}, past{};
-	if (!video->get_output_image_param(handle, 0.0, &now, sizeof(now))) {
-		if (!failed) log::info(L"[診断 %ls] %lsの今の位置を読めない", number, label);
-		failed = true;
+	if (!video->get_output_image_param(nullptr, 0.0, &now, sizeof(now))) {
+		if (first(s, "pose")) log::info(L"[診断 #5] 自分の今の位置を読めない");
 		return;
 	}
-	const int back = frame - PastCheck::kBack;
-	if (check.has(back)) {
-		if (!video->get_output_image_param(handle, -PastCheck::kBack * frame_seconds, &past, sizeof(past))) {
-			if (!failed) log::info(L"[診断 %ls] %lsの %d フレーム前の位置を読めない", number, label, PastCheck::kBack);
-			failed = true;
-		} else if (check.compare(back, pose_values(now), pose_values(past))) {
-			log::info(L"[診断 %ls] %lsの %d フレーム前の位置：描いたときの位置と一致 %d / %d（差の最大 %.3f）。今 %ls／%d フレーム前 %ls", number, label, PastCheck::kBack,
-					  check.matched, check.compared, check.worst, pose_text(now).c_str(), PastCheck::kBack, pose_text(past).c_str());
+	if (s.self_pose.has(back)) {
+		if (!video->get_output_image_param(nullptr, -PastCheck::kBack * frame_seconds, &past, sizeof(past))) {
+			if (first(s, "pose_past")) log::info(L"[診断 #5] 自分の %d フレーム前の位置を読めない", PastCheck::kBack);
+		} else if (s.self_pose.compare(back, pose_values(now), pose_values(past))) {
+			log::info(L"[診断 #5] 自分の %d フレーム前の位置：描いたときの位置と一致 %d / %d（差の最大 %.3f）。今 %ls／%d フレーム前 %ls", PastCheck::kBack, s.self_pose.matched,
+					  s.self_pose.compared, s.self_pose.worst, pose_text(now).c_str(), PastCheck::kBack, pose_text(past).c_str());
 		}
 	}
-	check.remember(frame, pose_values(now));
+	s.self_pose.remember(frame, pose_values(now));
 }
 
 // グループ制御の分が位置に入るか（#5）
@@ -347,73 +341,20 @@ void check_group(FILTER_PROC_VIDEO* video, FluidState& s) {
 			  pose_text(p).c_str());
 }
 
-// 600フレーム×100項目を読む時間（#4）、全項目の文字列を読む時間（#10）
-void measure_reads(FILTER_PROC_VIDEO* video) {
-	EDIT_SECTION* edit = video->edit;
-	const EFFECT_HANDLE effect = video->object->effect_handle;
-	if (!edit || !effect || !edit->get_effect_track_value) return;
-	std::vector<LPCWSTR> names;
-	for (const auto& i : ui::fluid_set().infos)
-		if (i.type == ui::ItemInfo::kTrack && i.use == ui::Use::Sim && names.size() < 100) names.push_back(i.name);
-	int ok = 0, read = 0;
-	double v = 0.0, ms = 0.0;
-	int frames = 0;
-	const auto start = Clock::now();
-	for (; frames < 600 && ms < 2000.0; frames++) {	 // 2秒を超えたら止めて、そこまでで見積もる
-		for (LPCWSTR n : names) {
-			ok += edit->get_effect_track_value(effect, n, frames, &v) ? 1 : 0;
-			read++;
-		}
-		ms = ms_since(start);
-	}
-	if (frames > 0)
-		log::info(L"[診断 #4] トラックを読む時間：%d 項目×%d フレームで %.1f ms（読めた %d / %d）。600フレームなら約 %.0f ms", static_cast<int>(names.size()), frames, ms, ok, read,
-				  ms * 600.0 / frames);
-	if (!edit->get_effect_item_value) return;
-	const auto start2 = Clock::now();
-	int texts = 0;
-	std::string example;
-	for (const auto& i : ui::fluid_set().infos)
-		if (const char* t = edit->get_effect_item_value(effect, i.name)) {
-			texts++;
-			if (i.item == ui::fluid().source[0].x) example = t;
-		}
-	log::info(L"[診断 #10] get_effect_item_value で全項目：%.2f ms（読めた %d / %d）。\"%ls\" の値の形 \"%ls\"", ms_since(start2), texts,
-			  static_cast<int>(ui::fluid_set().infos.size()), kTrackName, to_wide(example).c_str());
-}
-
-// 今は終わっているオブジェクトを、過去のオフセットで見つけられるか（#6）
-void scan_past_objects(FILTER_PROC_VIDEO* video) {
-	if (!video->get_image_object || !video->get_output_image_param) return;
-	const double now = static_cast<double>(video->object->frame_s + video->object->frame) * video->scene->scale / std::max(video->scene->rate, 1);
-	int found = 0, readable = 0, logs = 0;
-	for (int layer = 0; layer < 20; layer++) {
-		const OBJECT_HANDLE current = video->get_image_object(layer, 0.0);
-		OBJECT_HANDLE last = nullptr;
-		for (int i = 1; i <= 60 && i * 0.5 <= now; i++) {
-			const OBJECT_HANDLE h = video->get_image_object(layer, -0.5 * i);
-			if (!h || h == current || h == last) continue;
-			last = h;
-			found++;
-			OBJECT_IMAGE_PARAM p{};
-			const bool ok = video->get_output_image_param(h, -0.5 * i, &p, sizeof(p));
-			readable += ok ? 1 : 0;
-			if (logs++ < 5)
-				log::info(L"[診断 #6] 今は出ていないオブジェクト：レイヤー%d の %.1f 秒前 → 位置を%ls %ls", layer + 1, 0.5 * i, ok ? L"読めた" : L"読めない",
-						  ok ? pose_text(p).c_str() : L"");
-		}
-	}
-	log::info(L"[診断 #6] 過去にあって今は出ていないオブジェクト：%d 個見つかり、%d 個の位置を読めた（1つもなければ、先に終わる物を手前に置いて試す）", found, readable);
-}
-
 } // namespace
 
 //----------------------------------------------------------------------
 
-std::atomic<int> g_redraw_method{ 0 };
 std::atomic<int> g_fluid_draws{ 0 };
+std::atomic<bool> g_show_done{ false };
+
+int next_serial() {
+	static std::atomic<int> serial{ 0 };
+	return ++serial;
+}
 
 FrameBase frame_base() { return g_frame_base; }
+void set_frame_base(FrameBase base) { g_frame_base = base; }
 
 std::wstring to_wide(const char* utf8) {
 	const int n = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, nullptr, 0);
@@ -450,10 +391,21 @@ bool PastCheck::compare(int frame, const Values& now, const Values& v) {
 }
 
 void override_color(float color[4]) {
-	// 方法A〜E：赤・緑・青・黄・紫（docs/06 の手順と同じ順）
-	static constexpr float kColors[][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 }, { 1, 1, 0 }, { 1, 0, 1 } };
-	const int m = g_redraw_method;
-	if (m >= 1 && m <= static_cast<int>(std::size(kColors))) std::copy_n(kColors[m - 1], 3, color);
+	if (!g_show_done) return;
+	color[0] = color[2] = 0.0f;
+	color[1] = 1.0f;
+}
+
+void log_calls() {
+	int fluid = 0, fluidize = 0;
+	{
+		const std::lock_guard lock(g_lives.mutex);
+		fluid = g_lives.alive[static_cast<int>(Effect::Fluid)];
+		fluidize = g_lives.alive[static_cast<int>(Effect::Fluidize)];
+	}
+	const std::lock_guard lock(g_calls.mutex);
+	log::info(L"[診断 #3] 起動してから描かれた回数：編集中 %d、再生中 %d、書き出し中 %d。[診断 #16] 今ある入れ物：流体 %d、流体化 %d", g_calls.totals[0], g_calls.totals[1], g_calls.totals[2], fluid,
+			  fluidize);
 }
 
 CallScope::CallScope(FILTER_PROC_VIDEO* video, Effect effect) {
@@ -471,6 +423,7 @@ CallScope::CallScope(FILTER_PROC_VIDEO* video, Effect effect) {
 	}
 	const std::lock_guard lock(g_calls.mutex);
 	flush_calls(state);
+	if (state >= 0 && state < 3) g_calls.totals[state]++;
 	g_calls.inside++;
 	g_calls.most_inside = std::max(g_calls.most_inside, g_calls.inside);
 	const DWORD thread = GetCurrentThreadId();
@@ -503,51 +456,13 @@ void on_destroy(Effect effect, int64_t id) { log_life(effect, id, false); }
 void fluid_frame(FILTER_PROC_VIDEO* video, FluidState& s) {
 	s.draws++;
 	g_fluid_draws++;
-	record_batch_draw(video);
 	check_gpu(video, s);
 	if (video->scene->is_reference_frame()) return;	 // 時刻の違う描画で、覚えた値を混ぜない
 	check_alias(video, s);
 	check_track(video, s);
-	check_pose(video, nullptr, L"自分", L"#5", s.self_pose, s.pose_failed);
+	check_pose(video, s);
 	check_group(video, s);
-
-	const int target_layer = static_cast<int>(std::lround(ui::fluid_diag().target_layer->value)) - 1;  // 画面の番号は1から、関数の番号は0から
-	const bool has_target = target_layer >= 0 && target_layer != video->object->layer;
-	const OBJECT_HANDLE target = has_target && video->get_image_object ? video->get_image_object(target_layer, 0.0) : nullptr;
-	const int scene_frame = video->object->frame + video->object->frame_s;
-	if (target) {
-		check_pose(video, target, L"相手", L"#6", s.target_pose, s.target_failed);
-		// あとで過去の絵を作り直して比べるために、今の絵を縮めて覚える
-		Thumb t;
-		wchar_t source[32];
-		std::swprintf(source, std::size(source), L"layer:%d+", target_layer);
-		if (video->copy_image_resource(L"resource:f2d_diag_layer", source) && read_thumb(video, L"resource:f2d_diag_layer", t)) {
-			if (s.target_images.size() > 1000) s.target_images.clear();
-			s.target_images[scene_frame] = t;
-		}
-		video->release_image_resource(L"resource:f2d_diag_layer");
-	}
-	const bool saving = host().saving();
-	if (!saving) s.save_checked = false;
-	const bool in_save = saving && !s.save_checked && target && s.target_images.count(scene_frame - PastCheck::kBack) != 0;
-	if (in_save) {
-		s.save_checked = true;
-		log::info(L"[診断 #8] 書き出し中に調べる");
-		check_rebuild(video, s, target_layer);
-		check_video_file(video, target);
-	}
-	if (!take_run_request()) return;
-	log::info(L"[診断] 「調べる」を始める（フレーム %d、相手のレイヤー %d）", scene_frame, target_layer + 1);
-	measure_reads(video);
-	scan_past_objects(video);
-	check_bright(video);
-	if (target) {
-		check_rebuild(video, s, target_layer);
-		check_video_file(video, target);
-	} else {
-		log::info(L"[診断 #8] 相手のレイヤーに画像のオブジェクトがないので、作り直しは調べない");
-	}
-	log::info(L"[診断] 「調べる」を終わる");
+	auto_frame(video, s.serial);
 }
 
 namespace {
@@ -639,6 +554,7 @@ void fluidize_frame(FILTER_PROC_VIDEO* video, FluidizeState& s) {
 
 void register_events(HOST_APP_TABLE* app) {
 	if (app->register_event_listener) app->register_event_listener(EVENT_TYPE::CHANGE_EDIT_STATE, nullptr, on_edit_state_event);
+	start_auto();
 }
 
 } // namespace f2d::diag

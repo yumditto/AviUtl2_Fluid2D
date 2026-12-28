@@ -3,11 +3,11 @@
 #pragma once
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <map>
 #include <string>
 #include <vector>
 
-#include "diag_buttons.h"
 #include "sdk.h"
 #include "sim/painter.h"
 
@@ -35,16 +35,10 @@ private:
 	std::map<int, Values> seen_;
 };
 
-// 絵を 16×16 のマスに縮めた物（乗算済み、0〜255）
-struct Thumb {
-	static constexpr int kSize = 16;
-	bool ok = false;
-	int width = 0, height = 0;
-	std::array<float, kSize * kSize * 4> v{};
-};
-
 // 「流体」1つ分
+int next_serial();
 struct FluidState {
+	const int serial = next_serial();  // 入れ物（func_create ごと）の番号
 	sim::Counter counter;
 	int draws = 0;
 	bool counter_failed = false;
@@ -53,12 +47,8 @@ struct FluidState {
 	int alias_logs = 0;
 	double alias_ms_sum = 0.0, alias_ms_max = 0.0;
 	int alias_count = 0;
-	PastCheck track, self_pose, target_pose;
-	bool track_failed = false, pose_failed = false, target_failed = false;
+	PastCheck track, self_pose;
 	int group_logs = 0;
-	std::map<int, Thumb> target_images;	 // シーンのフレーム → 相手の絵
-	unsigned long long target_alias = 0;
-	bool save_checked = false;
 	std::vector<std::string> done;	// 一度だけ出すログ
 };
 
@@ -93,26 +83,23 @@ void shutdown();
 // get_effect_track_value のフレーム番号の基準
 enum class FrameBase { Unknown, Object, Scene };
 FrameBase frame_base();
+void set_frame_base(FrameBase base);
 
 std::wstring to_wide(const char* utf8);
 inline std::wstring to_wide(const std::string& s) { return to_wide(s.c_str()); }
 
-// 描き直しを試す間の画面の色（#11）。0 = 普通の色、1〜 = 方法の番号
-extern std::atomic<int> g_redraw_method;
-extern std::atomic<int> g_fluid_draws;	 // 「流体」が描かれた回数
+using Clock = std::chrono::steady_clock;
+inline double ms_since(Clock::time_point start) { return std::chrono::duration<double, std::milli>(Clock::now() - start).count(); }
+
+extern std::atomic<int> g_fluid_draws;	// 「流体」が描かれた回数
+extern std::atomic<bool> g_show_done;	// true の間に描かれた「流体」は緑になる（「まとめて調べる」が終わった印）
 void override_color(float color[4]);
 
-// 「調べる」ボタンが押されたか（読むと消える）
-bool take_run_request();
+// 起動してからの呼ばれ方をログに出す（#3・#16）
+void log_calls();
 
-// 「順に描かせる」の記録（#7）
-void record_batch_draw(FILTER_PROC_VIDEO* video);
-
-// 相手の絵を作り直す（#8）。back = 何フレーム前の値で作るか
-bool read_thumb(FILTER_PROC_VIDEO* video, LPCWSTR resource, Thumb& out);
-float thumb_difference(const Thumb& a, const Thumb& b);
-void check_rebuild(FILTER_PROC_VIDEO* video, FluidState& state, int target_layer);
-void check_video_file(FILTER_PROC_VIDEO* video, OBJECT_HANDLE target);	// #9
-void check_bright(FILTER_PROC_VIDEO* video);							// #14
+// 「まとめて調べる」：描画のたびに呼ぶ
+void auto_frame(FILTER_PROC_VIDEO* video, int serial);
+void start_auto();	// ログの行を覚え始める
 
 } // namespace f2d::diag

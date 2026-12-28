@@ -9,12 +9,10 @@
 #include "items.h"
 
 #if F2D_DIAG
-#include "diag_buttons.h"
+#include "diag_auto.h"
 // ボタンの中身は見ないので、空にしておく
 namespace f2d::diag {
-void on_run_button(EDIT_SECTION*, OBJECT_HANDLE, LPCWSTR, LPCWSTR) {}
-void on_render_order_button(EDIT_SECTION*, OBJECT_HANDLE, LPCWSTR, LPCWSTR) {}
-void on_redraw_button(EDIT_SECTION*, OBJECT_HANDLE, LPCWSTR, LPCWSTR) {}
+void on_auto_button(EDIT_SECTION*, OBJECT_HANDLE, LPCWSTR, LPCWSTR) {}
 } // namespace f2d::diag
 #endif
 
