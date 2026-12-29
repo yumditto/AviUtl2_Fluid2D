@@ -1,10 +1,12 @@
 // core の単体テスト
+#include <cmath>
 #include <cstdio>
 #include <string>
 
 #include "core/alias.h"
-#include "core/frame_order.h"
+#include "core/grid.h"
 #include "core/half.h"
+#include "core/stepping.h"
 
 namespace {
 
@@ -51,14 +53,41 @@ void test_log_values() {
 	CHECK(looks_like_path("C:\\a") && !looks_like_path("C:") && !looks_like_path("100"));
 }
 
-void test_frame_order() {
-	f2d::FrameOrder o;
-	for (int f : { 0, 1, 2, 5, 6, 6, 3, 4 }) o.add(f, f < 5 ? 1u : 2u);
-	CHECK(o.calls == 8 && o.next == 4 && o.skip == 1 && o.same == 1 && o.back == 1);
-	CHECK(o.threads.size() == 2);
-	CHECK(o.runs(10) == "0-2, 5-6, 6, 3-4");
-	CHECK(o.runs(2) == "0-2, 5-6, ...");
-	CHECK(f2d::FrameOrder().runs(3).empty());
+void test_grid() {
+	using namespace f2d;
+	const Grid full = make_grid(1920, 1080, 2.0);
+	CHECK(full.nx == 992 && full.ny == 576 && full.levels == 6 && full.left == 16 && full.top == 18);
+	for (const int w : { 1, 37, 640, 1280, 1920, 3840, 7680 }) {
+		for (const int h : { 1, 20, 480, 1080, 2160, 4320 }) {
+			for (const double cell : { 0.5, 1.0, 2.0, 4.0 }) {
+				const Grid g = make_grid(w, h, cell);
+				const int step = 1 << (g.levels - 1);
+				CHECK(g.nx % step == 0 && g.ny % step == 0 && g.nx / step <= Grid::kCoarsest && g.ny / step <= Grid::kCoarsest);
+				CHECK(g.left >= Grid::kMargin && g.top >= Grid::kMargin);
+				CHECK((g.nx - g.left - Grid::kMargin) * cell >= w && (g.ny - g.top - Grid::kMargin) * cell >= h);
+			}
+		}
+	}
+}
+
+void test_stepping() {
+	using namespace f2d;
+	const auto substeps = [](int rate, int scale) {
+		SimParams p;
+		p.rate = rate;
+		p.scale = scale;
+		return make_stepping(p).substeps;
+	};
+	CHECK(substeps(60, 1) == 1 && substeps(60000, 1001) == 1 && substeps(120, 1) == 1);
+	CHECK(substeps(30, 1) == 2 && substeps(30000, 1001) == 2 && substeps(24, 1) == 3 && substeps(10, 1) == 6);
+	SimParams p;
+	p.rate = 30;
+	p.substeps = 4;
+	p.preroll = 1.5;
+	const Stepping s = make_stepping(p);
+	CHECK(s.substeps == 4 && s.preroll == 45 && s.dt == 1.0 / 30.0 / 4.0);
+	CHECK(keep_ratio(0.0, 1.0) == 1.0);
+	CHECK(std::abs(keep_ratio(2.0, 2.0) - 0.01) < 1e-12 && std::abs(keep_ratio(2.0, 1.0) - 0.1) < 1e-12);
 }
 
 void test_half() {
@@ -76,7 +105,8 @@ void test_half() {
 int main() {
 	test_alias();
 	test_log_values();
-	test_frame_order();
+	test_grid();
+	test_stepping();
 	test_half();
 	std::printf("%d 件成功、%d 件失敗\n", g_passed, g_failed);
 	return g_failed == 0 ? 0 : 1;

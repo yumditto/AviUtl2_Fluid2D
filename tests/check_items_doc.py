@@ -141,7 +141,7 @@ def main():
     rows = read_doc(doc)
     # 流体化で使う共通のグループは、流体の表と照らし合わせる
     rows += [("流体化", *r[1:]) for r in rows if r[0] == "流体" and r[1] in SHARED]
-    dump = [d for d in read_dump(program) if not d["name"].startswith("診断")]
+    dump = read_dump(program)
     items = {(d["effect"], d["name"]): d for d in dump}
     errors, seen = [], set()
     groups = {}

@@ -94,6 +94,22 @@ bool Device::create_texture(UINT width, UINT height, DXGI_FORMAT format, Texture
 	return true;
 }
 
+bool Device::create_constants(const void* data, UINT size, ComPtr<ID3D11Buffer>& out, std::wstring& error) const {
+	D3D11_BUFFER_DESC d{};
+	d.ByteWidth = size;
+	d.Usage = D3D11_USAGE_IMMUTABLE;
+	d.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+	const D3D11_SUBRESOURCE_DATA init{ data, 0, 0 };
+	ComPtr<ID3D11Buffer> buffer;
+	const HRESULT hr = device_->CreateBuffer(&d, &init, &buffer);
+	if (FAILED(hr)) {
+		error = hr_text(L"定数バッファを作れない", hr);
+		return false;
+	}
+	out = std::move(buffer);
+	return true;
+}
+
 StateScope::StateScope(Device& device) : device_(device) { device_.context1_->SwapDeviceContextState(device_.state_.Get(), &host_); }
 
 StateScope::~StateScope() {
@@ -101,28 +117,17 @@ StateScope::~StateScope() {
 	device_.context1_->SwapDeviceContextState(host_.Get(), nullptr);
 }
 
-bool run(Device& device, const Dispatch& d, std::wstring& error) {
+void run(Device& device, const Dispatch& d) {
 	ID3D11DeviceContext* context = device.context();
-	ComPtr<ID3D11Buffer> buffer;
-	if (d.constants) {
-		D3D11_BUFFER_DESC bd{};
-		bd.ByteWidth = d.constants_size;
-		bd.Usage = D3D11_USAGE_IMMUTABLE;
-		bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-		const D3D11_SUBRESOURCE_DATA data{ d.constants, 0, 0 };
-		const HRESULT hr = device.device()->CreateBuffer(&bd, &data, &buffer);
-		if (FAILED(hr)) {
-			error = hr_text(L"定数バッファを作れない", hr);
-			return false;
-		}
-	}
 	context->CSSetShader(d.shader, nullptr, 0);
-	context->CSSetConstantBuffers(0, 1, buffer.GetAddressOf());
-	context->CSSetUnorderedAccessViews(0, 1, &d.uav, nullptr);
+	context->CSSetConstantBuffers(0, static_cast<UINT>(d.constants.size()), d.constants.data());
+	context->CSSetShaderResources(0, static_cast<UINT>(d.inputs.size()), d.inputs.data());
+	context->CSSetUnorderedAccessViews(0, 1, &d.output, nullptr);
 	context->Dispatch(d.groups_x, d.groups_y, 1);
-	ID3D11UnorderedAccessView* none = nullptr;
-	context->CSSetUnorderedAccessViews(0, 1, &none, nullptr);
-	return true;
+	ID3D11UnorderedAccessView* const no_output = nullptr;
+	const decltype(d.inputs) no_inputs{};
+	context->CSSetUnorderedAccessViews(0, 1, &no_output, nullptr);
+	context->CSSetShaderResources(0, static_cast<UINT>(no_inputs.size()), no_inputs.data());
 }
 
 } // namespace f2d::sim

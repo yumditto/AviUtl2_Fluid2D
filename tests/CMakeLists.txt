@@ -12,7 +12,6 @@ add_executable(f2d_items_check
 )
 target_include_directories(f2d_items_check PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/src/plugin ${F2D_GENERATED})
 target_include_directories(f2d_items_check SYSTEM PRIVATE ${CMAKE_SOURCE_DIR}/third_party/aviutl2_sdk)
-target_compile_definitions(f2d_items_check PRIVATE F2D_DIAG=1)
 if(NOT WIN32)
 	target_include_directories(f2d_items_check SYSTEM BEFORE PRIVATE shim)
 endif()
@@ -30,7 +29,7 @@ if(WIN32 AND NOT F2D_FAKE_SHADERS)
 	target_link_libraries(f2d_gpu_tests PRIVATE f2dsim d3d11 dxgi)
 	add_test(NAME gpu COMMAND f2d_gpu_tests)
 
-	# 偽の本体でプラグインを読み込み、登録・描画・診断まで落ちずに動くかを見る
+	# 偽の本体でプラグインを読み込み、登録と描画が落ちずに動くかを見る
 	if(F2D_BUILD_PLUGIN)
 		add_executable(f2d_smoke smoke.cpp)
 		target_include_directories(f2d_smoke PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/src/plugin)

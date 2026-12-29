@@ -15,7 +15,6 @@ string(REGEX REPLACE "^version = \"([^\"]+)\".*" "\\1" F2D_TOML_VERSION "${F2D_T
 set(F2D_VERSION "${F2D_TOML_VERSION}" CACHE STRING "プラグインの版（aviutl2-cli の AU2_PROJECT_VERSION を渡す）")
 option(F2D_BUILD_PLUGIN "AviUtl2 プラグインを作る（Windows のみ）" ${WIN32})
 option(F2D_BUILD_TESTS "テストを作る" ON)
-option(F2D_DIAG "SDK の動きを確かめる診断ログを入れる（S0 では入れたまま配る）" ON)
 option(F2D_FAKE_SHADERS "fxc なしで中身のないシェーダーを入れる（コンパイル確認専用。動かない）" OFF)
 
 if(MSVC)
@@ -36,8 +35,9 @@ configure_file(src/plugin/version.h.in ${F2D_GENERATED}/f2d_version.h @ONLY)
 # core：OSにもGPUにも依存しない部分
 add_library(f2dcore STATIC
 	src/core/alias.cpp
-	src/core/frame_order.cpp
+	src/core/grid.cpp
 	src/core/half.cpp
+	src/core/stepping.cpp
 )
 target_include_directories(f2dcore PUBLIC src)
 
@@ -45,8 +45,19 @@ target_include_directories(f2dcore PUBLIC src)
 # sim：D3D11 の計算シェーダー。AviUtl2 には依存しない
 if(WIN32)
 	set(F2D_SHADERS
-		count_cs
-		fill_cs
+		advect_heat_cs
+		advect_velocity_cs
+		correct_heat_cs
+		correct_velocity_cs
+		divergence_cs
+		emit_cs
+		force_cs
+		mg_coarse_cs
+		mg_prolong_cs
+		mg_restrict_cs
+		mg_smooth_cs
+		project_cs
+		view_cs
 	)
 	set(F2D_SHADER_DIR ${F2D_GENERATED}/shaders)
 	file(MAKE_DIRECTORY ${F2D_SHADER_DIR})
@@ -88,7 +99,12 @@ if(WIN32)
 
 	add_library(f2dsim STATIC
 		src/sim/device.cpp
-		src/sim/painter.cpp
+		src/sim/gpu_clock.cpp
+		src/sim/look.cpp
+		src/sim/multigrid.cpp
+		src/sim/readback.cpp
+		src/sim/simulation.cpp
+		src/sim/solver.cpp
 		src/sim/state_check.cpp
 		${F2D_SHADER_HEADERS}
 	)
@@ -100,14 +116,6 @@ endif()
 #----------------------------------------------------------------------
 # プラグイン（.aux2 = DLL）
 if(F2D_BUILD_PLUGIN)
-	set(F2D_DIAG_SOURCES)
-	if(F2D_DIAG)
-		set(F2D_DIAG_SOURCES
-			src/plugin/diag.cpp
-			src/plugin/diag_auto.cpp
-			src/plugin/diag_rebuild.cpp
-		)
-	endif()
 	add_library(f2dplugin SHARED
 		src/plugin/buttons.cpp
 		src/plugin/fluid_object.cpp
@@ -116,14 +124,20 @@ if(F2D_BUILD_PLUGIN)
 		src/plugin/items.cpp
 		src/plugin/log.cpp
 		src/plugin/main.cpp
-		${F2D_DIAG_SOURCES}
 	)
 	set_target_properties(f2dplugin PROPERTIES OUTPUT_NAME ${F2D_PRODUCT} PREFIX "")
 	target_include_directories(f2dplugin PRIVATE src ${F2D_GENERATED})
 	# SDKのヘッダーの警告は出さない
 	target_include_directories(f2dplugin SYSTEM PRIVATE third_party/aviutl2_sdk)
-	target_compile_definitions(f2dplugin PRIVATE F2D_DIAG=$<BOOL:${F2D_DIAG}>)
 	target_link_libraries(f2dplugin PRIVATE f2dsim dxgi)
+endif()
+
+#----------------------------------------------------------------------
+# AviUtl2 なしで連番のPNGを作る道具
+if(WIN32 AND F2D_BUILD_TESTS AND NOT F2D_FAKE_SHADERS)
+	add_executable(fluidcli tools/fluidcli/main.cpp)
+	target_include_directories(fluidcli SYSTEM PRIVATE third_party/stb)
+	target_link_libraries(fluidcli PRIVATE f2dsim d3d11)
 endif()
 
 #----------------------------------------------------------------------

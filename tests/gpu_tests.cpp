@@ -1,13 +1,19 @@
 // 計算シェーダーのテスト。GPUのない所でも動くように、ソフトウェアのデバイス（WARP）を使う
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <cwchar>
+#include <random>
 #include <string>
 #include <vector>
 
-#include "sim/painter.h"
+#include "sim/look.h"
+#include "sim/readback.h"
+#include "sim/simulation.h"
 #include "sim/state_check.h"
 
+using namespace f2d;
 using namespace f2d::sim;
 
 namespace {
@@ -23,6 +29,11 @@ int g_failed = 0, g_passed = 0;
 			std::fprintf(stderr, "NG: %s:%d %s\n", __FILE__, __LINE__, #condition); \
 		}                                                                    \
 	} while (0)
+
+bool ok(bool done, const std::wstring& error) {
+	if (!done) std::fprintf(stderr, "%ls\n", error.c_str());
+	return done;
+}
 
 ComPtr<ID3D11Device> create_device() {
 	ComPtr<ID3D11Device> device;
@@ -45,75 +56,201 @@ ComPtr<ID3D11Texture2D> create_image(ID3D11Device* device, UINT width, UINT heig
 	return t;
 }
 
-bool pixel_is(Device& device, ID3D11Texture2D* image, UINT x, UINT y, const float (&want)[4]) {
-	float got[4];
+Pixels read(Device& device, const Device::Texture& t) {
+	Pixels p;
 	std::wstring error;
-	if (!read_pixel(device, image, x, y, got, error)) {
-		std::fprintf(stderr, "%ls\n", error.c_str());
-		return false;
-	}
-	return std::equal(got, got + 4, want);
+	CHECK(ok(read_texture(device, t.texture.Get(), p, error), error));
+	return p;
 }
 
-void test_fill(ID3D11Device* d3d) {
+// 小さい画面の設定（速く終わるように）
+SimParams small_params() {
+	SimParams p;
+	p.width = 320;
+	p.height = 240;
+	p.preroll = 0.0;
+	p.source.y = 80.0;
+	return p;
+}
+
+struct Saved {
+	std::vector<float> velocity, heat;
+	bool operator==(const Saved&) const = default;
+};
+Saved save(Device& device, const Simulation& s) { return { read(device, s.state().velocity).values, read(device, s.state().heat).values }; }
+
+double rms(const std::vector<double>& v) {
+	double sum = 0.0;
+	for (const double x : v) sum += x * x;
+	return std::sqrt(sum / static_cast<double>(v.size()));
+}
+
+// 圧力計算後の残り（右辺に対する割合）
+void test_pressure(ID3D11Device* d3d) {
 	Device device;
-	Painter painter;
 	std::wstring error;
-	CHECK(!device.attach(nullptr, error) && !error.empty());
 	CHECK(device.attach(d3d, error));
 	const StateScope scope(device);
-	// 直接書ける画像と、書けない画像。8で割り切れない大きさも端まで塗る
-	const auto writable = create_image(d3d, 101, 37, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET | D3D11_BIND_UNORDERED_ACCESS);
-	const auto plain = create_image(d3d, 64, 50, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
-	CHECK(Painter::can_write(writable.Get()) && !Painter::can_write(plain.Get()));
-	const float a[4] = { 0.25f, 0.5f, 4.0f, 1.0f }, b[4] = { 0.0f, 1.0f, 0.0f, 0.5f };
-	CHECK(painter.fill(device, writable.Get(), a, Handover::Direct, error));
-	CHECK(pixel_is(device, writable.Get(), 0, 0, a) && pixel_is(device, writable.Get(), 100, 36, a));	// 1を超える値も残る
-	CHECK(painter.fill(device, writable.Get(), b, Handover::Copy, error));
-	CHECK(pixel_is(device, writable.Get(), 100, 36, b));
-	CHECK(painter.fill(device, plain.Get(), a, Handover::Copy, error));
-	CHECK(pixel_is(device, plain.Get(), 63, 49, a));
+	const struct {
+		int width, height;
+		double cell;
+	} screens[] = { { 1920, 1080, 2.0 }, { 512, 512, 1.0 }, { 1080, 1920, 4.0 }, { 1500, 100, 2.0 }, { 37, 20, 1.0 } };
+	for (const auto& s : screens) {
+		const Grid g = make_grid(s.width, s.height, s.cell);
+		Multigrid m;
+		CHECK(ok(m.prepare(device, g, error), error));
+		// 細かいでたらめと、大きな山と谷を混ぜた右辺
+		std::mt19937 random(1);
+		std::uniform_real_distribution<float> noise(-1.0f, 1.0f);
+		std::vector<float> right(static_cast<size_t>(g.nx) * static_cast<size_t>(g.ny));
+		for (int y = 0; y < g.ny; y++)
+			for (int x = 0; x < g.nx; x++)
+				right[static_cast<size_t>(y * g.nx + x)] = noise(random) + 2.0f * std::sin(6.0f * static_cast<float>(x) / static_cast<float>(g.nx)) * std::cos(5.0f * static_cast<float>(y) / static_cast<float>(g.ny));
+		device.context()->UpdateSubresource(m.right().texture.Get(), 0, nullptr, right.data(), static_cast<UINT>(g.nx) * 4, 0);
+		double left_over[3] = {};
+		for (int cycles = 1; cycles <= 3; cycles++) {
+			m.solve(device, cycles);
+			const Pixels p = read(device, m.pressure());
+			std::vector<double> residual, source;
+			for (int y = 0; y < g.ny; y++) {
+				for (int x = 0; x < g.nx; x++) {
+					const double here = p.at(static_cast<UINT>(x), static_cast<UINT>(y));
+					const auto side = [&](int nx, int ny) {	 // 端の外は、内側の逆の値
+						return nx < 0 || ny < 0 || nx >= g.nx || ny >= g.ny ? -here : static_cast<double>(p.at(static_cast<UINT>(nx), static_cast<UINT>(ny)));
+					};
+					const double f = right[static_cast<size_t>(y * g.nx + x)];
+					residual.push_back(side(x - 1, y) + side(x + 1, y) + side(x, y - 1) + side(x, y + 1) - 4.0 * here - f);
+					source.push_back(f);
+				}
+			}
+			left_over[cycles - 1] = rms(residual) / rms(source);
+		}
+		std::printf("圧力の残り：升目 %dx%d（%d 段）Vサイクル1回 %.3f%%、2回 %.3f%%、3回 %.4f%%\n", g.nx, g.ny, g.levels, left_over[0] * 100.0, left_over[1] * 100.0,
+					left_over[2] * 100.0);
+		CHECK(left_over[Multigrid::kCycles - 1] < 0.01);
+	}
 }
 
-void test_counter(ID3D11Device* d3d) {
+double divergence_rms(const Pixels& v) {
+	std::vector<double> d;
+	for (UINT y = 0; y + 1 < v.height; y++)
+		for (UINT x = 0; x + 1 < v.width; x++) d.push_back(static_cast<double>(v.at(x + 1, y, 0)) - v.at(x, y, 0) + v.at(x, y + 1, 1) - v.at(x, y, 1));
+	return rms(d);
+}
+
+// 実際の流れで、圧力を引いたあとの出入りの差が小さいか。熱い所が上るか、左右で同じか
+void test_plume(ID3D11Device* d3d) {
 	Device device;
-	Counter counter;
 	std::wstring error;
 	CHECK(device.attach(d3d, error));
-	const int generation = device.generation();
-	bool ok = true;
-	for (int i = 1; i <= 5; i++) {	// 描画のたびに状態を入れ替えても、値は残る
-		const StateScope scope(device);
-		float value = 0.0f;
-		ok = ok && counter.step(device, value, error) && value == static_cast<float>(i) && counter.expected() == i;
-	}
-	CHECK(ok);
-	CHECK(device.attach(d3d, error) && device.generation() == generation);
-	// 別のデバイスになったら、最初から作り直す
-	const auto other = create_device();
-	CHECK(device.attach(other.Get(), error) && device.generation() == generation + 1);
 	const StateScope scope(device);
-	float value = 0.0f;
-	CHECK(counter.step(device, value, error) && value == 1.0f);
+	Simulation s;
+	const SimParams params = small_params();
+	CHECK(ok(s.advance(device, params, 60, error), error));
+	CHECK(s.computed() == 60);
+	const Pixels before = read(device, s.solver().forced(device, s.state())), after = read(device, s.solver().flow());
+	const double ratio = divergence_rms(after) / divergence_rms(before);
+	std::printf("実際の流れ：圧力を引いたあとの出入りの差 %.3f%%\n", ratio * 100.0);
+	CHECK(ratio < 0.01);
+
+	const Pixels heat = read(device, s.state().heat);
+	double sum = 0.0, height = 0.0, difference = 0.0;
+	for (UINT y = 0; y < heat.height; y++) {
+		for (UINT x = 0; x < heat.width; x++) {
+			sum += heat.at(x, y);
+			height += heat.at(x, y) * y;
+			difference = std::max(difference, static_cast<double>(std::abs(heat.at(x, y) - heat.at(heat.width - 1 - x, y))));
+		}
+	}
+	const Grid& g = s.solver().grid();
+	const double source_y = g.top + (params.height * 0.5 + params.source.y) / g.cell;
+	std::printf("熱の真ん中は、発生源より %.0f px 上。左右の差の最大 %.4f\n", (source_y - height / sum) * g.cell, difference);
+	CHECK(sum > 0.0 && height / sum < source_y - 10.0);
+	CHECK(difference < 0.02);
 }
 
-// 本体の描画の状態が、計算の前と後で同じか
-void test_state(ID3D11Device* d3d) {
+// 同じフレームは、どの順番で計算しても1ビットも違わない
+void test_order(ID3D11Device* d3d) {
 	Device device;
-	Painter painter;
+	std::wstring error;
+	CHECK(device.attach(d3d, error));
+	const StateScope scope(device);
+	SimParams params = small_params();
+	params.preroll = 0.1;
+	constexpr int kFrames = 24;
+	std::vector<Saved> forward;
+	Simulation a;
+	for (int f = 0; f <= kFrames; f++) {
+		CHECK(ok(a.advance(device, params, f, error), error));
+		forward.push_back(save(device, a));
+	}
+	CHECK(a.computed() == kFrames + 6);
+	CHECK(forward[5] != forward[6]);
+	Simulation b;
+	bool same = true;
+	for (const int f : { 24, 23, 11, 10, 9, 0, 17, 17, 3, 24 }) {
+		CHECK(ok(b.advance(device, params, f, error), error));
+		same = same && save(device, b) == forward[static_cast<size_t>(f)];
+	}
+	CHECK(same);
+	// 設定を変えて戻しても同じ
+	SimParams other = params;
+	other.buoyancy = 3.0;
+	CHECK(ok(b.advance(device, other, 24, error), error));
+	CHECK(save(device, b) != forward[24]);
+	CHECK(ok(b.advance(device, params, 24, error), error));
+	CHECK(save(device, b) == forward[24]);
+}
+
+// 極端な設定でも、値が壊れず上限の中に収まる
+void test_extreme(ID3D11Device* d3d) {
+	Device device;
+	std::wstring error;
+	CHECK(device.attach(d3d, error));
+	const StateScope scope(device);
+	SimParams strong = small_params();
+	strong.cell = 4.0;
+	strong.rate = 10;
+	strong.substeps = 1;
+	strong.buoyancy = 10.0;
+	strong.cooling = 0.0;
+	strong.source.heat = 10.0;
+	strong.source.size = 200.0;
+	SimParams down = strong;
+	down.buoyancy = -10.0;
+	down.source.y = -80.0;
+	down.source.blur = 0.0;
+	down.source.size = 1.0;
+	SimParams outside = strong;
+	outside.source.y = -5000.0;
+	for (const auto& params : { strong, down, outside }) {
+		Simulation s;
+		CHECK(ok(s.advance(device, params, 600, error), error));
+		const Saved v = save(device, s);
+		const auto inside = [](const std::vector<float>& values, float low, float high) {
+			return std::all_of(values.begin(), values.end(), [=](float x) { return x >= low && x <= high; });  // NaN なら false
+		};
+		CHECK(inside(v.velocity, -20000.0f, 20000.0f));
+		CHECK(inside(v.heat, 0.0f, 100.0f));
+		std::printf("極端な設定で600フレーム：流速の最大 %.0f px/秒\n", *std::max_element(v.velocity.begin(), v.velocity.end()));
+	}
+}
+
+// 確認表示。直接書ける画像と書けない画像で同じ絵になり、計算の前と後で本体の描画の状態が変わらない
+void test_look(ID3D11Device* d3d) {
+	Device device;
 	std::wstring error;
 	CHECK(device.attach(d3d, error));
 	ComPtr<ID3D11DeviceContext> context;
 	d3d->GetImmediateContext(&context);
-	const auto target = create_image(d3d, 32, 32, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
-	const auto image = create_image(d3d, 32, 32, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
+	const SimParams params = small_params();
+	const UINT w = static_cast<UINT>(params.width), h = static_cast<UINT>(params.height);
+	const auto writable = create_image(d3d, w, h, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET | D3D11_BIND_UNORDERED_ACCESS);
+	const auto plain = create_image(d3d, w, h, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
 	ComPtr<ID3D11RenderTargetView> rtv;
-	ComPtr<ID3D11ShaderResourceView> srv;
-	CHECK(SUCCEEDED(d3d->CreateRenderTargetView(target.Get(), nullptr, &rtv)));
-	CHECK(SUCCEEDED(d3d->CreateShaderResourceView(image.Get(), nullptr, &srv)));
+	CHECK(SUCCEEDED(d3d->CreateRenderTargetView(plain.Get(), nullptr, &rtv)));
 	const D3D11_VIEWPORT viewport{ 1, 2, 30, 29, 0, 1 };
 	context->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
-	context->PSSetShaderResources(0, 1, srv.GetAddressOf());
 	context->RSSetViewports(1, &viewport);
 	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
 
@@ -121,13 +258,27 @@ void test_state(ID3D11Device* d3d) {
 	before.capture(context.Get());
 	{
 		const StateScope scope(device);
-		const float color[4] = { 1, 1, 1, 1 };
-		CHECK(painter.fill(device, image.Get(), color, Handover::Direct, error));
+		Simulation s;
+		Look look;
+		CHECK(ok(s.advance(device, params, 40, error), error));
+		const Saved state = save(device, s);
+		for (const View view : { View::Velocity, View::Pressure, View::Heat }) {
+			Pixels direct, copied;
+			CHECK(ok(look.draw(device, s.solver(), s.state(), view, writable.Get(), error), error));
+			CHECK(ok(look.draw(device, s.solver(), s.state(), view, plain.Get(), error), error));
+			CHECK(read_texture(device, writable.Get(), direct, error) && read_texture(device, plain.Get(), copied, error));
+			CHECK(direct.values == copied.values);
+			CHECK(direct.at(w - 1, h - 1, 3) == 1.0f);
+			CHECK(*std::max_element(direct.values.begin(), direct.values.end()) <= 1.0f);
+			const UINT x = w / 2, y = h / 2 + 60;  // 発生源の少し上。左右から吸い込まれ、中は上へ流れる
+			CHECK(direct.at(x, y, 0) + direct.at(x, y, 1) + direct.at(x, y, 2) > 0.1f);
+		}
+		CHECK(save(device, s) == state);  // 絵を作っても、計算の状態は変わらない
 	}
 	after.capture(context.Get());
-	const std::wstring same = before.diff(after);
-	if (!same.empty()) std::fprintf(stderr, "違う：%ls\n", same.c_str());
-	CHECK(same.empty());
+	const std::wstring different = before.diff(after);
+	if (!different.empty()) std::fprintf(stderr, "違う：%ls\n", different.c_str());
+	CHECK(different.empty());
 	// 変わったときは気づけるか
 	ID3D11RenderTargetView* none = nullptr;
 	context->OMSetRenderTargets(1, &none, nullptr);
@@ -136,14 +287,45 @@ void test_state(ID3D11Device* d3d) {
 	context->ClearState();
 }
 
+// 別のデバイスになったら、始めから作り直して同じ結果になる
+void test_device(ID3D11Device* d3d) {
+	const auto other = create_device();
+	Device device;
+	Simulation s;
+	std::wstring error;
+	CHECK(!device.attach(nullptr, error) && !error.empty());
+	const SimParams params = small_params();
+	Saved first, second;
+	CHECK(device.attach(d3d, error));
+	const int generation = device.generation();
+	{
+		const StateScope scope(device);
+		CHECK(ok(s.advance(device, params, 5, error), error));
+		first = save(device, s);
+	}
+	CHECK(device.attach(d3d, error) && device.generation() == generation);
+	CHECK(device.attach(other.Get(), error) && device.generation() == generation + 1);
+	{
+		const StateScope scope(device);
+		CHECK(ok(s.advance(device, params, 5, error), error));
+		second = save(device, s);
+	}
+	CHECK(first == second && s.computed() == 10);
+}
+
 } // namespace
 
-int main() {
+// 名前を渡すと、そのテストだけを動かす
+int main(int argc, char** argv) {
 	const auto device = create_device();
 	if (!device) return 1;
-	test_fill(device.Get());
-	test_counter(device.Get());
-	test_state(device.Get());
+	const struct {
+		const char* name;
+		void (*run)(ID3D11Device*);
+	} tests[] = { { "pressure", test_pressure }, { "plume", test_plume }, { "order", test_order },
+				  { "extreme", test_extreme },	 { "look", test_look },   { "device", test_device } };
+	for (const auto& t : tests)
+		if (argc < 2 || std::any_of(argv + 1, argv + argc, [&](const char* a) { return std::strcmp(a, t.name) == 0; })) t.run(device.Get());
 	std::printf("%d ok, %d failed\n", g_passed, g_failed);
 	return g_failed == 0 ? 0 : 1;
 }

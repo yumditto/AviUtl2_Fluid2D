@@ -8,7 +8,6 @@
 namespace f2d {
 
 struct Host {
-	DWORD version = 0;			   // InitializePlugin が受け取った本体の番号
 	EDIT_HANDLE* edit = nullptr;   // RegisterPlugin で受け取る
 	CACHE_HANDLE* cache = nullptr;  // InitializeCache で受け取る
 

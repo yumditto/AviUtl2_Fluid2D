@@ -8,13 +8,6 @@
 
 #include "buttons.h"
 
-#ifndef F2D_DIAG
-#define F2D_DIAG 0
-#endif
-#if F2D_DIAG
-#include "diag_auto.h"
-#endif
-
 namespace f2d::ui {
 
 namespace {
@@ -257,7 +250,6 @@ void build_quality(Builder& b, CommonItems& it) {
 
 struct Fluid {
 	FluidItems items{};
-	FluidDiagItems diag{};
 	ItemSet set;
 	Builder b{ set };
 
@@ -288,13 +280,6 @@ struct Fluid {
 		build_look();
 		build_extra();
 		build_quality(b, it);
-#if F2D_DIAG
-		b.group(L"診断（S0だけ）");
-		b.separator(L"診断");
-		diag.target_layer = b.track(Use::None, L"相手のレイヤー", 0.0, 0.0, 1000.0, 1.0, L"なし");
-		b.button(L"まとめて調べる", &diag::on_auto_button);
-		diag.data = b.put<FILTER_ITEM_DATA<DiagData>>(ItemInfo::kData, Use::None, L"番号");
-#endif
 		b.finish();
 	}
 
@@ -449,7 +434,6 @@ struct Fluid {
 
 struct Fluidize {
 	FluidizeItems items{};
-	FluidizeDiagItems diag{};
 	ItemSet set;
 	Builder b{ set };
 
@@ -487,11 +471,6 @@ struct Fluidize {
 		build_obstacles(b, it);
 		build_borders(b, it);
 		build_quality(b, it);
-#if F2D_DIAG
-		b.group(L"診断（S0だけ）");
-		b.separator(L"診断");
-		diag.cancel_place = b.check(Use::None, L"位置を打ち消す", false);
-#endif
 		b.finish();
 	}
 };
@@ -509,8 +488,6 @@ Fluidize& fluidize_state() {
 
 const FluidItems& fluid() { return fluid_state().items; }
 const FluidizeItems& fluidize() { return fluidize_state().items; }
-const FluidDiagItems& fluid_diag() { return fluid_state().diag; }
-const FluidizeDiagItems& fluidize_diag() { return fluidize_state().diag; }
 const ItemSet& fluid_set() { return fluid_state().set; }
 const ItemSet& fluidize_set() { return fluidize_state().set; }
 

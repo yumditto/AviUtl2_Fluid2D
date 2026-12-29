@@ -1,6 +1,5 @@
 #include "log.h"
 
-#include <atomic>
 #include <cstdarg>
 #include <cwchar>
 #include <iterator>
@@ -12,7 +11,6 @@ namespace f2d::log {
 namespace {
 
 LOG_HANDLE* g_handle = nullptr;
-std::atomic<Tap> g_tap{ nullptr };
 
 enum class Level { Info, Verbose, Warn, Error };
 
@@ -24,7 +22,6 @@ void write(Level level, const wchar_t* format, va_list args) {
 	wchar_t buffer[kSize];
 	std::wmemcpy(buffer, kPrefix, kPrefixLength + 1);
 	if (std::vswprintf(buffer + kPrefixLength, kSize - kPrefixLength, format, args) < 0) buffer[kSize - 1] = L'\0';
-	if (const Tap tap = g_tap) tap(buffer);
 	switch (level) {
 	case Level::Info:
 		if (g_handle->info) g_handle->info(g_handle, buffer);
@@ -44,7 +41,6 @@ void write(Level level, const wchar_t* format, va_list args) {
 } // namespace
 
 void set_handle(LOG_HANDLE* handle) { g_handle = handle; }
-void set_tap(Tap tap) { g_tap = tap; }
 
 void info(const wchar_t* format, ...) {
 	va_list args;

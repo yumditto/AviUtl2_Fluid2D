@@ -5,6 +5,7 @@
 #include <d3d11_1.h>
 #include <wrl/client.h>
 
+#include <array>
 #include <string>
 
 namespace f2d::sim {
@@ -36,6 +37,8 @@ public:
 		DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
 	};
 	bool create_texture(UINT width, UINT height, DXGI_FORMAT format, Texture& out, std::wstring& error) const;
+	// シェーダーに渡す、あとから変えない定数。size は16の倍数
+	bool create_constants(const void* data, UINT size, ComPtr<ID3D11Buffer>& out, std::wstring& error) const;
 
 private:
 	friend class StateScope;
@@ -59,14 +62,17 @@ private:
 	ComPtr<ID3DDeviceContextState> host_;
 };
 
-// 定数（b0）つきで計算シェーダーを1回動かす。StateScope の中で呼ぶ
+// 計算シェーダーを1回動かす。StateScope の中で呼ぶ。終わると、使った画像を外す
 struct Dispatch {
 	ID3D11ComputeShader* shader = nullptr;
-	const void* constants = nullptr;
-	UINT constants_size = 0;  // 16の倍数
-	ID3D11UnorderedAccessView* uav = nullptr;
+	std::array<ID3D11Buffer*, 2> constants{};			  // b0、b1
+	std::array<ID3D11ShaderResourceView*, 4> inputs{};	  // t0〜t3
+	ID3D11UnorderedAccessView* output = nullptr;		  // u0
 	UINT groups_x = 1, groups_y = 1;
 };
-bool run(Device& device, const Dispatch& dispatch, std::wstring& error);
+void run(Device& device, const Dispatch& dispatch);
+
+// シェーダーの numthreads(8, 8, 1) で、画素の数を覆う組の数
+constexpr UINT groups_of(UINT pixels) { return (pixels + 7) / 8; }
 
 } // namespace f2d::sim
