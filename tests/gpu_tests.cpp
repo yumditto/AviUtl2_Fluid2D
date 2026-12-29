@@ -274,22 +274,22 @@ void test_change(ID3D11Device* d3d) {
 	const Record moving = moving_record();
 	const auto record = std::make_shared<const Record>(moving);
 	const double size = state_bytes(moving);
-	const CacheLimits small{ 10, size * 6, size * 100 };
+	const CacheLimits tight{ 10, size * 6, size * 100 };
 	Simulation s;
-	CHECK(ok(s.advance(device, record, 95, small, error), error));
+	CHECK(ok(s.advance(device, record, 95, tight, error), error));
 	const Saved original = save(device, s);
 	Record later = moving;
 	for (int i = 63; i < 100; i++) later.frames[static_cast<size_t>(i)].source.heat = 4.0;
 	const auto changed = std::make_shared<const Record>(later);
 	long long before = s.computed();
-	CHECK(ok(s.advance(device, changed, 62, small, error), error));
+	CHECK(ok(s.advance(device, changed, 62, tight, error), error));
 	CHECK(s.computed() - before == 2 && save(device, s) == [&] {
 		Simulation straight;
 		CHECK(ok(straight.advance(device, record, 62, {}, error), error));
 		return save(device, straight);
 	}());
 	before = s.computed();
-	CHECK(ok(s.advance(device, changed, 95, small, error), error));
+	CHECK(ok(s.advance(device, changed, 95, tight, error), error));
 	CHECK(s.computed() - before == 33 && save(device, s) != original);
 	Simulation fresh;
 	CHECK(ok(fresh.advance(device, changed, 95, {}, error), error));
@@ -300,7 +300,7 @@ void test_change(ID3D11Device* d3d) {
 	before = s.computed();
 	s.clear();
 	CHECK(s.usage().vram_count == 0 && s.usage().memory_count == 0);
-	CHECK(ok(s.advance(device, changed, 95, small, error), error));
+	CHECK(ok(s.advance(device, changed, 95, tight, error), error));
 	CHECK(s.computed() - before == 101 && all_same(device, s, 101));
 
 	// 圧力の表示も、描く順番で変わらない
