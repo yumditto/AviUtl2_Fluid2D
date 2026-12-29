@@ -5,70 +5,101 @@
 
 namespace f2d::sim {
 
-bool Simulation::restart(Device& device, const SimParams& params, std::wstring& error) {
-	saved_.clear();
-	interval_ = kInterval;
-	const Grid grid = make_grid(params.width, params.height, params.cell, params.texel);
+namespace {
+
+// bytes の中に、大きさ size の物がいくつ置けるか
+size_t count_in(double bytes, size_t size) { return static_cast<size_t>(std::max(bytes, 0.0) / static_cast<double>(size)); }
+
+constexpr int kFirst = std::numeric_limits<int>::min();	 // 始まる前も入れた、全部のフレーム
+
+} // namespace
+
+// 計算の結果の短い値（fingerprint_）は残す。設定が同じなら、次に計算し直したときも同じ結果になるはずなので
+void Simulation::clear() { states_.clear(); }
+
+// 設定の記録を受け取り、変わったフレームから後ろの状態を捨てる
+bool Simulation::accept(Device& device, std::shared_ptr<const Record> record, std::wstring& error) {
+	const Grid grid = make_grid(record->setup.width, record->setup.height, record->setup.cell, record->setup.texel);
 	if (generation_ != device.generation() || grid != solver_.grid()) {
 		generation_ = 0;  // 途中で失敗したら、次も作り直す
+		states_.clear();
+		fingerprint_.drop_from(kFirst);
 		pacer_ = {};
 		clock_ = {};
-		if (!solver_.prepare(device, grid, error) || !state_.create(device, grid, error)) return false;
+		if (!solver_.prepare(device, grid, error)) return false;
+		solver_.set_setup(record->setup);
+		generation_ = device.generation();
+	} else if (record != record_) {
+		const int change = first_change(*record_, *record);
+		if (change != kNoChange) {
+			// 始まりから違えば、始まる前の計算も違う
+			const int from = change > 0 ? change : kFirst;
+			states_.drop_from(from);
+			fingerprint_.drop_from(from);
+		}
+		if (record_->setup != record->setup) solver_.set_setup(record->setup);
 	}
-	if (!solver_.set_params(device, params, error)) {
-		generation_ = 0;
-		return false;
-	}
-	state_.clear(device);
-	params_ = params;
-	done_ = 0;
-	generation_ = device.generation();
+	record_ = std::move(record);
 	return true;
 }
 
-void Simulation::jump(Device& device, int target) {
-	const auto after = std::find_if(saved_.begin(), saved_.end(), [=](const Saved& s) { return s.done > target; });
-	if (after == saved_.begin()) {
-		state_.clear(device);
-		done_ = 0;
+bool Simulation::take_vram(Device& device, int target, std::optional<int> in_use, FluidState& out, std::wstring& error) {
+	for (;;) {
+		out = states_.take_vram(target, in_use);
+		if (out || out.create(device, solver_.grid(), error)) return true;
+		out = {};
+		if (!states_.shrink_vram()) return false;  // 上限まで置けないときは、今ある分だけで続ける
+	}
+}
+
+// target 以前で、いちばん後ろの状態をVRAMに用意する。なければ、何もない状態から始める
+bool Simulation::start_from(Device& device, int target, int& frame, std::wstring& error) {
+	const auto nearest = states_.nearest(target);
+	frame = nearest.value_or(-solver_.stepping().preroll);
+	if (states_.vram().count(frame)) return true;
+	FluidState state;
+	if (!take_vram(device, target, std::nullopt, state, error)) return false;
+	if (nearest) state.copy_from(device, states_.memory().at(frame));
+	else state.clear(device);
+	states_.put_vram(frame, std::move(state));
+	return true;
+}
+
+void Simulation::keep_in_memory(Device& device, int frame) {
+	if (!states_.wants_memory(frame)) return;
+	FluidState state = states_.take_memory();
+	std::wstring error;	 // 作れなければ、今ある分だけで続ける
+	if (!state && !state.create(device, solver_.grid(), error, Device::Place::Memory)) {
+		states_.shrink_memory();
 		return;
 	}
-	const Saved& nearest = *(after - 1);
-	state_.copy_from(device, nearest.state);
-	done_ = nearest.done;
+	state.copy_from(device, states_.vram().at(frame));
+	states_.put_memory(frame, std::move(state));
 }
 
-void Simulation::save(Device& device) {
-	if (done_ % interval_ != 0 || (!saved_.empty() && saved_.back().done >= done_)) return;
-	if (saved_.size() >= std::max<size_t>(kSavedBytes / FluidState::bytes(solver_.grid()), 2)) {
-		interval_ *= 2;
-		std::erase_if(saved_, [this](const Saved& s) { return s.done % interval_ != 0; });
-		if (done_ % interval_ != 0) return;
-	}
-	Saved s{ done_, {} };
-	std::wstring error;	 // 作れなければ残さないだけ。計算は続けられる
-	if (!s.state.create(device, solver_.grid(), error)) return;
-	s.state.copy_from(device, state_);
-	saved_.push_back(std::move(s));
-}
-
-bool Simulation::advance(Device& device, const SimParams& params, int frame, std::wstring& error) {
-	const bool same = generation_ == device.generation() && params == params_;
-	const int target = std::max(frame, 0) + make_stepping(params).preroll;
-	if (!same && !restart(device, params, error)) return false;
-	const bool ahead = std::any_of(saved_.begin(), saved_.end(), [&](const Saved& s) { return s.done > done_ && s.done <= target; });
-	if (target < done_ || ahead) jump(device, target);
-	while (done_ < target) {
+bool Simulation::advance(Device& device, std::shared_ptr<const Record> record, int frame, const CacheLimits& limits, std::wstring& error) {
+	if (!accept(device, std::move(record), error)) return false;
+	const size_t size = FluidState::bytes(solver_.grid());
+	states_.set_limits(limits.interval, count_in(limits.vram, size), count_in(limits.memory, size));
+	const int target = std::max(frame, 0);
+	int at = 0;
+	if (!start_from(device, target, at, error)) return false;
+	while (at < target) {
+		FluidState next;
+		if (!take_vram(device, target, at, next, error) || !solver_.use(device, record_->at(at + 1), error)) return false;
 		clock_.begin(device);
-		solver_.step_frame(device, state_);
+		solver_.step_frame(device, states_.vram().at(at), next);
 		clock_.end(device);
+		fingerprint_.add(device, at + 1, next);	 // 流れの計算ではないので、時間に入れない
+		states_.put_vram(++at, std::move(next));
+		keep_in_memory(device, at);
 		pacer_.submit(device);
-		done_++;
 		computed_++;
-		save(device);
+		fingerprint_.collect(device);
 		for (double ms = 0.0; clock_.take(device, ms);) times_.push_back(ms);
 	}
-	return true;
+	frame_ = target;
+	return solver_.use(device, record_->at(target), error);	 // 確認表示の圧力も、このフレームの値で計算する
 }
 
 } // namespace f2d::sim

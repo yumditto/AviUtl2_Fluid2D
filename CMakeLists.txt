@@ -37,6 +37,7 @@ add_library(f2dcore STATIC
 	src/core/alias.cpp
 	src/core/grid.cpp
 	src/core/half.cpp
+	src/core/record.cpp
 	src/core/stepping.cpp
 )
 target_include_directories(f2dcore PUBLIC src)
@@ -52,6 +53,7 @@ if(WIN32)
 		correct_velocity_cs
 		divergence_cs
 		emit_cs
+		fingerprint_cs
 		force_cs
 		mg_coarse_cs
 		mg_prolong_cs
@@ -101,6 +103,7 @@ if(WIN32)
 
 	add_library(f2dsim STATIC
 		src/sim/device.cpp
+		src/sim/fingerprint.cpp
 		src/sim/gpu_clock.cpp
 		src/sim/look.cpp
 		src/sim/multigrid.cpp
@@ -122,6 +125,7 @@ if(F2D_BUILD_PLUGIN)
 		src/plugin/buttons.cpp
 		src/plugin/fluid_object.cpp
 		src/plugin/fluidize.cpp
+		src/plugin/history.cpp
 		src/plugin/host.cpp
 		src/plugin/items.cpp
 		src/plugin/log.cpp

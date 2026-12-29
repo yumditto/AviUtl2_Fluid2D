@@ -28,6 +28,8 @@ public:
 	void reset();
 
 	bool create_compute(const void* code, size_t size, ComPtr<ID3D11ComputeShader>& out, std::wstring& error) const;
+	// テクスチャの置き場所。メインメモリの物は、GPUの命令で写すだけで、計算には使えない（srv と uav がない）
+	enum class Place { Vram, Memory };
 	// 計算で読み書きするテクスチャ（UAV と SRV）
 	struct Texture {
 		ComPtr<ID3D11Texture2D> texture;
@@ -36,7 +38,9 @@ public:
 		UINT width = 0, height = 0;
 		DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
 	};
-	bool create_texture(UINT width, UINT height, DXGI_FORMAT format, Texture& out, std::wstring& error) const;
+	bool create_texture(UINT width, UINT height, DXGI_FORMAT format, Texture& out, std::wstring& error, Place place = Place::Vram) const;
+	// テスト用：あと何枚作れることにするか（マイナスなら制限なし）
+	void limit_textures(int count) { textures_left_ = count; }
 	// シェーダーに渡す、あとから変えない定数。size は16の倍数
 	bool create_constants(const void* data, UINT size, ComPtr<ID3D11Buffer>& out, std::wstring& error) const;
 
@@ -47,6 +51,7 @@ private:
 	ComPtr<ID3D11DeviceContext1> context1_;
 	ComPtr<ID3DDeviceContextState> state_;	// 自前の状態
 	int generation_ = 0;
+	mutable int textures_left_ = -1;
 };
 
 // 作ってから消えるまで、自前の状態で動かす。消えるときに本体の状態へ戻す

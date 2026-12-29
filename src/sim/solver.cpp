@@ -36,21 +36,23 @@ static_assert(sizeof(StepConstants) == 64);
 UINT groups_x(const Device::Texture& t) { return groups_of(t.width); }
 UINT groups_y(const Device::Texture& t) { return groups_of(t.height); }
 
-bool create_velocity(Device& device, const Grid& g, Device::Texture& out, std::wstring& error) {
-	return device.create_texture(static_cast<UINT>(g.nx + 1), static_cast<UINT>(g.ny + 1), DXGI_FORMAT_R32G32_FLOAT, out, error);
+using Place = Device::Place;
+
+bool create_velocity(Device& device, const Grid& g, Device::Texture& out, std::wstring& error, Place place = Place::Vram) {
+	return device.create_texture(static_cast<UINT>(g.nx + 1), static_cast<UINT>(g.ny + 1), DXGI_FORMAT_R32G32_FLOAT, out, error, place);
 }
-bool create_heat(Device& device, const Grid& g, Device::Texture& out, std::wstring& error) {
-	return device.create_texture(static_cast<UINT>(g.nx), static_cast<UINT>(g.ny), DXGI_FORMAT_R16G16_FLOAT, out, error);
+bool create_heat(Device& device, const Grid& g, Device::Texture& out, std::wstring& error, Place place = Place::Vram) {
+	return device.create_texture(static_cast<UINT>(g.nx), static_cast<UINT>(g.ny), DXGI_FORMAT_R16G16_FLOAT, out, error, place);
 }
 
-bool create_smoke(Device& device, const Grid& g, Device::Texture& out, std::wstring& error) {
-	return device.create_texture(static_cast<UINT>(g.smoke_x), static_cast<UINT>(g.smoke_y), DXGI_FORMAT_R16G16B16A16_FLOAT, out, error);
+bool create_smoke(Device& device, const Grid& g, Device::Texture& out, std::wstring& error, Place place = Place::Vram) {
+	return device.create_texture(static_cast<UINT>(g.smoke_x), static_cast<UINT>(g.smoke_y), DXGI_FORMAT_R16G16B16A16_FLOAT, out, error, place);
 }
 
 } // namespace
 
-bool FluidState::create(Device& device, const Grid& grid, std::wstring& error) {
-	return create_velocity(device, grid, velocity, error) && create_heat(device, grid, heat, error) && create_smoke(device, grid, smoke, error);
+bool FluidState::create(Device& device, const Grid& grid, std::wstring& error, Place place) {
+	return create_velocity(device, grid, velocity, error, place) && create_heat(device, grid, heat, error, place) && create_smoke(device, grid, smoke, error, place);
 }
 
 void FluidState::copy_from(Device& device, const FluidState& other) const {
@@ -72,6 +74,7 @@ void FluidState::clear(Device& device) const {
 }
 
 bool Solver::prepare(Device& device, const Grid& grid, std::wstring& error) {
+	params_.reset();
 	for (auto& t : velocity_)
 		if (!create_velocity(device, grid, t, error)) return false;
 	for (auto& t : heat_)
@@ -89,8 +92,15 @@ bool Solver::prepare(Device& device, const Grid& grid, std::wstring& error) {
 		   device.create_compute(g_advect_smoke_cs, sizeof(g_advect_smoke_cs), advect_smoke_, error);
 }
 
-bool Solver::set_params(Device& device, const SimParams& p, std::wstring& error) {
-	stepping_ = make_stepping(p);
+void Solver::set_setup(const SimSetup& setup) {
+	setup_ = setup;
+	stepping_ = make_stepping(setup);
+	params_.reset();
+}
+
+bool Solver::use(Device& device, const FrameParams& p, std::wstring& error) {
+	if (params_ == p) return true;
+	params_.reset();
 	StepConstants c{};
 	c.cells[0] = grid_.nx;
 	c.cells[1] = grid_.ny;
@@ -100,8 +110,8 @@ bool Solver::set_params(Device& device, const SimParams& p, std::wstring& error)
 	c.origin[1] = static_cast<float>(grid_.top);
 	c.buoyancy = static_cast<float>(p.buoyancy * kBuoyancy);
 	c.heat_keep = 1.0f;
-	c.source[0] = static_cast<float>(p.width * 0.5 + p.source.x);
-	c.source[1] = static_cast<float>(p.height * 0.5 + p.source.y);
+	c.source[0] = static_cast<float>(setup_.width * 0.5 + p.source.x);
+	c.source[1] = static_cast<float>(setup_.height * 0.5 + p.source.y);
 	c.source_radius = static_cast<float>(p.source.size * 0.5);
 	c.source_blur = static_cast<float>(p.source.blur);
 	c.source_heat = static_cast<float>(p.source.heat);
@@ -111,7 +121,9 @@ bool Solver::set_params(Device& device, const SimParams& p, std::wstring& error)
 	if (!device.create_constants(&c, sizeof(c), step_constants_, error)) return false;
 	c.heat_keep = static_cast<float>(keep_ratio(p.cooling, stepping_.frame_time));
 	c.smoke_keep = static_cast<float>(keep_ratio(p.fade, stepping_.frame_time));
-	return device.create_constants(&c, sizeof(c), last_constants_, error);
+	if (!device.create_constants(&c, sizeof(c), last_constants_, error)) return false;
+	params_ = p;
+	return true;
 }
 
 // 発生源の熱と、上がる力を足す：state → heat_[0]、velocity_[0]
@@ -138,24 +150,26 @@ const Device::Texture& Solver::forced(Device& device, const FluidState& state) {
 	return velocity_[0];
 }
 
-void Solver::step_frame(Device& device, FluidState& state) {
+void Solver::step_frame(Device& device, const FluidState& from, const FluidState& to) {
 	const auto pass = [&](const ComPtr<ID3D11ComputeShader>& shader, ID3D11Buffer* constants, const Device::Texture& out, const auto&... in) {
 		run(device, { shader.Get(), { constants }, { in.srv.Get()... }, out.uav.Get(), groups_x(out), groups_y(out) });
 	};
-	auto& [forced, flow] = velocity_;  // flow：わき出しのない流れ
-	auto& [heat, heat_moved] = heat_;
-	auto& velocity_moved = forced;	   // 力を足した流速は、圧力を引いたら要らない
-	for (int i = 0; i < stepping_.substeps; i++) {
-		ID3D11Buffer* const c = i + 1 == stepping_.substeps ? last_constants_.Get() : step_constants_.Get();
-		add_forces(device, state);
+	const auto& [forced, flow] = velocity_;	 // flow：わき出しのない流れ
+	const auto& [heat, heat_moved] = heat_;
+	const auto& velocity_moved = forced;	 // 力を足した流速は、圧力を引いたら要らない
+	const Device::Texture* smoke = &from.smoke;
+	for (int left = stepping_.substeps; left > 0; left--) {	 // 残りの回数
+		ID3D11Buffer* const c = left == 1 ? last_constants_.Get() : step_constants_.Get();
+		add_forces(device, left == stepping_.substeps ? from : to);
 		solve_pressure(device);
 		pass(project_, c, flow, forced, multigrid_.pressure());
 		pass(advect_velocity_, c, velocity_moved, flow);
-		pass(correct_velocity_, c, state.velocity, flow, velocity_moved);
+		pass(correct_velocity_, c, to.velocity, flow, velocity_moved);
 		pass(advect_heat_, c, heat_moved, flow, heat);
-		pass(correct_heat_, c, state.heat, flow, heat, heat_moved);
-		pass(advect_smoke_, c, smoke_, flow, state.smoke);
-		std::swap(state.smoke, smoke_);
+		pass(correct_heat_, c, to.heat, flow, heat, heat_moved);
+		const Device::Texture& smoke_moved = left % 2 == 1 ? to.smoke : smoke_;	 // 交互に書き、最後を to にする
+		pass(advect_smoke_, c, smoke_moved, flow, *smoke);
+		smoke = &smoke_moved;
 	}
 }
 

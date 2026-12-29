@@ -1,11 +1,14 @@
 // core の単体テスト
 #include <cmath>
 #include <cstdio>
+#include <random>
 #include <string>
 
 #include "core/alias.h"
+#include "core/checkpoint.h"
 #include "core/grid.h"
 #include "core/half.h"
+#include "core/record.h"
 #include "core/stepping.h"
 
 namespace {
@@ -75,14 +78,14 @@ void test_grid() {
 void test_stepping() {
 	using namespace f2d;
 	const auto substeps = [](int rate, int scale) {
-		SimParams p;
+		SimSetup p;
 		p.rate = rate;
 		p.scale = scale;
 		return make_stepping(p).substeps;
 	};
 	CHECK(substeps(60, 1) == 1 && substeps(60000, 1001) == 1 && substeps(120, 1) == 1);
 	CHECK(substeps(30, 1) == 2 && substeps(30000, 1001) == 2 && substeps(24, 1) == 3 && substeps(10, 1) == 6);
-	SimParams p;
+	SimSetup p;
 	p.rate = 30;
 	p.substeps = 4;
 	p.preroll = 1.5;
@@ -102,9 +105,162 @@ void test_half() {
 	CHECK(half_to_float(0x7c00) > 1e30f);
 }
 
+void test_record() {
+	using namespace f2d;
+	Record a;
+	CHECK(first_change(a, a) == kNoChange);
+	Record b = a;
+	b.setup.preroll = 2.0;
+	CHECK(first_change(a, b) == 0);
+	// 後ろに同じ値が続くだけなら、長さが違っても同じ
+	b = a;
+	b.frames.resize(100);
+	CHECK(first_change(a, b) == kNoChange);
+	b.shorten();
+	CHECK(b.frames.size() == 1);
+	b.frames.resize(100);
+	b.frames[40].source.x = 5.0;
+	CHECK(first_change(a, b) == 40 && first_change(b, a) == 40);
+	b.shorten();
+	CHECK(b.frames.size() == 42 && b.at(40).source.x == 5.0 && b.at(1000).source.x == 0.0 && b.at(-30) == b.frames[0]);
+	b.frames[0].fade = 1.0;
+	CHECK(first_change(a, b) == 0);
+}
+
+// 計算の代わりに、元のフレームに1を足すだけの物で、棚の選び方を確かめる
+struct FakeState {
+	int frame = -1000, version = 0;	 // version：どの設定で計算したか
+	bool made = false;
+};
+class FakeSimulation {
+public:
+	f2d::Checkpoints<FakeState> shelf;
+	int computed = 0, version = 0;
+	int changed_from = 0;  // このフレームから後ろは、今の version で計算した物のはず
+	int room = 1000;	   // VRAMに作れる数
+
+	FakeState take(int target, std::optional<int> in_use) {
+		FakeState s = shelf.take_vram(target, in_use);
+		if (!s.made && room == 0) {
+			CHECK(shelf.shrink_vram());
+			s = shelf.take_vram(target, in_use);
+			CHECK(s.made);
+		}
+		if (!s.made) room--;
+		s.made = true;
+		return s;
+	}
+	void change(int frame) {
+		shelf.drop_from(frame);
+		version++;
+		changed_from = frame;
+	}
+	void seek(int target) {
+		const auto nearest = shelf.nearest(target);
+		int at = nearest.value_or(-60);
+		if (!shelf.vram().count(at)) {
+			FakeState s = take(target, std::nullopt);
+			s.frame = at;
+			s.version = nearest ? shelf.memory().at(at).version : version;
+			shelf.put_vram(at, std::move(s));
+		}
+		while (at < target) {
+			FakeState s = take(target, at);
+			CHECK(shelf.vram().at(at).frame == at);	 // 使っている物は捨てられていない
+			s.frame = ++at;
+			s.version = version;
+			shelf.put_vram(at, std::move(s));
+			if (shelf.wants_memory(at)) {
+				shelf.take_memory();
+				shelf.put_memory(at, FakeState{ shelf.vram().at(at) });
+			}
+			computed++;
+		}
+		const FakeState& s = shelf.vram().at(target);
+		CHECK(s.frame == target && (target < changed_from || s.version == version));
+	}
+	int count(int target) {	 // 計算した数
+		const int before = computed;
+		seek(target);
+		return computed - before;
+	}
+};
+
+void test_checkpoints() {
+	// 1920×1080 の初期値と同じくらいの数
+	FakeSimulation a;
+	a.shelf.set_limits(0, 39, 158);
+	CHECK(a.count(600) == 660);
+	CHECK(a.shelf.vram().size() == 39 && a.shelf.memory().size() == 21);
+	int most = 0, total = 0;
+	for (int f = 599; f >= 0; f--) {
+		const int n = a.count(f);
+		most = std::max(most, n);
+		total += n;
+	}
+	std::printf("600フレームの逆再生：計算し直し 合計 %d、1回の最大 %d\n", total, most);
+	CHECK(most <= 29 && total <= 600);	// 1区間に1回だけ
+	CHECK(a.count(455) == 5 && a.count(456) == 1 && a.count(455) == 0);
+	// 途中から変えたら、前の控えは残る
+	a.change(300);
+	CHECK(a.count(290) == 20 && a.count(310) == 20);
+	CHECK(a.shelf.nearest(1000) == 455 || a.shelf.nearest(1000) == 310);
+	a.change(-1000);
+	CHECK(!a.shelf.nearest(1000) && a.shelf.memory().empty());
+
+	// 長い尺：メモリがいっぱいになるたびに、間隔が2倍になる
+	FakeSimulation b;
+	b.shelf.set_limits(0, 10, 20);
+	b.seek(36000);
+	CHECK(b.shelf.memory().size() <= 20 && b.shelf.memory().count(0) && b.shelf.interval() == 1920);
+	CHECK(b.count(20000) <= 1920);
+	// 途中から変えると、空いた分だけまた細かく残す
+	b.change(20000);
+	CHECK(b.shelf.interval() == 30);
+	b.seek(20100);
+	CHECK(b.shelf.memory().count(20010) && b.shelf.memory().count(19200));
+
+	// メモリを使わないとき：VRAMの半分までを控えに使う
+	FakeSimulation c;
+	c.shelf.set_limits(0, 40, 0);
+	c.seek(3000);
+	CHECK(c.shelf.memory().empty() && c.shelf.vram().size() == 40 && c.shelf.vram().count(0) && c.shelf.interval() == 240);
+	CHECK(c.count(1500) <= 240);
+
+	// 上限を減らすと、すぐに収まる。計算はできるまま
+	a.seek(600);
+	a.shelf.set_limits(10, 3, 5);
+	CHECK(a.shelf.vram().size() <= 3 && a.shelf.memory().size() <= 5);
+	a.seek(300);
+	a.seek(100);
+	a.shelf.set_limits(10, 0, 1);	// 少なすぎるときは、VRAM2つだけ
+	CHECK(a.shelf.vram().size() <= 2 && a.shelf.memory().empty());
+	a.seek(50);
+
+	// VRAMに作れなくなっても、ある分だけで続ける
+	FakeSimulation d;
+	d.room = 5;
+	d.shelf.set_limits(0, 39, 158);
+	d.seek(200);
+	CHECK(d.shelf.vram().size() == 5);
+
+	// でたらめに動かして、変えて、上限を変えても、いつも正しい状態が出る（FakeSimulation の中で見ている）
+	std::mt19937 random(7);
+	FakeSimulation e;
+	for (int i = 0; i < 3000; i++) {
+		const auto pick = [&random](int n) { return static_cast<int>(random() % static_cast<unsigned>(n)); };
+		if (i % 100 == 0) e.shelf.set_limits(pick(40), static_cast<size_t>(pick(30)), static_cast<size_t>(pick(30)));
+		if (pick(20) == 0) e.change(pick(400));
+		e.seek(pick(400));
+	}
+	CHECK(e.shelf.vram().size() <= 30);
+}
+
 } // namespace
 
 int main() {
+	test_record();
+	test_checkpoints();
 	test_alias();
 	test_log_values();
 	test_grid();

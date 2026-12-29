@@ -128,6 +128,11 @@ FILTER_PROC_VIDEO g_video{};
 SCENE_INFO g_scene{};
 OBJECT_INFO g_object{};
 OBJECT_IMAGE_PARAM g_param{};
+void (*g_clear_cache)(EDIT_SECTION*) = nullptr;
+
+// 項目に付けた移動。区間の始まりのシーンのフレーム → 値。間はまっすぐ移る
+std::map<std::wstring, std::map<int, double>> g_moves;
+int g_track_reads = 0;	// 過去の値を読まれた数
 
 template <typename T>
 T* item(int table, const wchar_t* name) {
@@ -138,6 +143,37 @@ T* item(int table, const wchar_t* name) {
 	}
 	check(false, "項目がない：" + narrow(name));
 	return nullptr;
+}
+
+// 移動を付けた項目の、シーンのフレームでの値。始まりより前と終わりより後ろは、本物と同じように延長する
+double moved(const std::map<int, double>& points, double frame) {
+	auto b = std::next(points.begin());
+	while (std::next(b) != points.end() && b->first < frame) ++b;
+	const auto a = std::prev(b);
+	return a->second + (b->second - a->second) * (frame - a->first) / (b->first - a->first);
+}
+
+void setup_edit() {
+	auto& e = g_edit;
+	e.get_effect_item_value = [](EFFECT_HANDLE, LPCWSTR name) -> LPCSTR {
+		static std::string text;
+		const auto move = g_moves.find(name);
+		text = "";
+		if (move == g_moves.end()) return (text = std::to_string(item<FILTER_ITEM_TRACK>(0, name)->value)).c_str();
+		for (const auto& [frame, value] : move->second) text += std::to_string(value) + ",";
+		return (text += "直線移動,0").c_str();
+	};
+	e.get_effect_track_value = [](EFFECT_HANDLE, LPCWSTR name, double frame, double* value) {
+		const auto move = g_moves.find(name);
+		*value = move == g_moves.end() ? item<FILTER_ITEM_TRACK>(0, name)->value : moved(move->second, frame);
+		g_track_reads++;
+		return true;
+	};
+	// 中間点は、どの項目でも同じ位置にある
+	e.get_object_section_num = [](OBJECT_HANDLE) { return g_moves.empty() ? 1 : static_cast<int>(g_moves.begin()->second.size()) - 1; };
+	e.get_object_section_frame = [](OBJECT_HANDLE, int section) { return g_moves.empty() ? kStart : std::next(g_moves.begin()->second.begin(), section)->first; };
+	e.find_effect = [](OBJECT_HANDLE, LPCWSTR name) -> EFFECT_HANDLE { return std::wcscmp(name, L"流体") == 0 ? &g_tables[0] : nullptr; };
+	e.get_effect_id = [](EFFECT_HANDLE) -> int64_t { return 11; };
 }
 
 void setup_video() {
@@ -167,12 +203,65 @@ std::vector<float> draw(int table, int scene_frame, void* userdata) {
 	g_object.frame_e = kEnd;
 	g_object.frame = scene_frame - kStart;
 	g_object.frame_total = kEnd - kStart + 1;
+	g_object.effect_handle = &g_tables[table];
+	g_object.handle = &g_object;
 	g_object.width = kWidth;
 	g_object.height = kHeight;
 	g_param.sx = g_param.sy = g_param.sz = g_param.alpha = 1.0f;
 	g_video.userdata = userdata;
+	for (const auto& [name, points] : g_moves) item<FILTER_ITEM_TRACK>(0, name.c_str())->value = moved(points, scene_frame);
 	check(g_tables[table]->func_proc_video(&g_video), "描けた");
 	return values(image(L"object"));
+}
+
+// 「キャッシュを消す」を押し、ログに出た「計算した数」を返す
+int clear_cache() {
+	auto* const button = item<FILTER_ITEM_BUTTON>(0, L"品質::キャッシュを消す");
+	button->callback2(&g_edit, nullptr, g_tables[0]->name, button->name);
+	const std::string key = "計算した数 ";
+	const size_t at = g_log.back().find(key);
+	check(at != std::string::npos, "キャッシュを消すボタンのログ");
+	check(g_log.back().find("違った数 0") != std::string::npos, "計算し直しても同じ結果");
+	return at == std::string::npos ? 0 : std::atoi(g_log.back().c_str() + at + key.size());
+}
+
+// 移動と中間点を付けた項目
+void test_moves(void* fluid) {
+	constexpr int kLast = kStart + 60, kMiddle = kStart + 40;
+	const auto fresh = [&](int frame) {	 // 別に作った物で、その1フレームだけを描く
+		void* other = g_tables[0]->func_create(21);
+		auto pixels = draw(0, frame, other);
+		g_tables[0]->func_destroy(21, other);
+		return pixels;
+	};
+	g_moves[L"発生源1::X"] = { { kStart, -80.0 }, { kMiddle, 80.0 }, { kEnd, 80.0 } };
+	int before = clear_cache();
+	for (int frame = kStart; frame <= kLast; frame++) draw(0, frame, fluid);
+	const auto last = draw(0, kLast, fluid), middle = draw(0, kMiddle - 5, fluid);
+	check(clear_cache() - before == 120, "移動があっても、1フレームずつ計算する（始まる前の60も）");
+	check(last == fresh(kLast) && middle == fresh(kMiddle - 5), "移動があっても、頭から・途中から・戻りで同じ絵");
+	check(draw(0, kLast, fluid) == last, "消したあとも同じ絵");
+
+	// 中間点より後ろだけを変えたら、前は計算し直さない
+	before = clear_cache();
+	draw(0, kLast, fluid);
+	g_moves[L"発生源1::X"] = { { kStart, -80.0 }, { kMiddle, 80.0 }, { kEnd, -80.0 } };
+	const auto changed = draw(0, kLast, fluid);
+	check(changed != last && changed == fresh(kLast), "後ろを変えた絵");
+	check(clear_cache() - before == 120 + 20, "変えた所から後ろだけを計算する");
+
+	// 変わっていなければ、過去の値を全部は読まない
+	draw(0, kLast, fluid);
+	g_track_reads = 0;
+	draw(0, kLast, fluid);
+	check(g_track_reads < 60, "変わっていないときに読む数：" + std::to_string(g_track_reads));
+	g_moves.clear();
+	item<FILTER_ITEM_TRACK>(0, L"発生源1::X")->value = 0.0;
+
+	// 本体の「キャッシュを破棄」
+	const size_t lines = g_log.size();
+	g_clear_cache(&g_edit);
+	check(g_log.size() == lines + 1 && g_log.back().find("キャッシュを消した") != std::string::npos, "本体のキャッシュを破棄");
 }
 
 template <typename T>
@@ -191,6 +280,7 @@ bool run(const wchar_t* path) {
 		std::fprintf(stderr, "DLLを読めない（%lu）\n", GetLastError());
 		return false;
 	}
+	setup_edit();
 	setup_video();
 
 	// 本体と同じ順に呼ぶ
@@ -206,6 +296,7 @@ bool run(const wchar_t* path) {
 	HOST_APP_TABLE app{};
 	app.register_filter_plugin = [](FILTER_PLUGIN_TABLE* t) { g_tables[g_tables[0] ? 1 : 0] = t; };
 	app.create_edit_handle = [] { return &g_handle; };
+	app.register_clear_cache_handler = [](void (*handler)(EDIT_SECTION*)) { g_clear_cache = handler; };
 	load<void (*)(HOST_APP_TABLE*)>(dll, "RegisterPlugin")(&app);
 	if (!g_tables[0] || !g_tables[1]) return false;
 	check(std::wcscmp(g_tables[0]->name, L"流体") == 0 && std::wcscmp(g_tables[1]->name, L"流体化") == 0, "効果の名前");
@@ -225,7 +316,6 @@ bool run(const wchar_t* path) {
 	const size_t source = (static_cast<size_t>(kHeight / 2 + 50) * kWidth + kWidth / 2) * 4;  // 発生源の真ん中
 	check(last[source] > 0.9f && last[source + 3] > 0.9f && last[3] == 0.0f, "発生源に煙があり、隅は透明");
 	check(played.begin()->second != last, "時間がたつと変わる");
-	check(logged({ "計算の時間", "320x180", "分割 1" }), "計算の時間のログ");
 	// 戻っても、別の順でも同じ絵
 	for (auto i = played.rbegin(); i != played.rend(); ++i) check(draw(0, i->first, fluid) == i->second, "逆順で同じ絵");
 	// 別に作った物でも、途中から描いて同じ絵
@@ -255,11 +345,20 @@ bool run(const wchar_t* path) {
 	ID3D11Texture2D* const before = image(L"object");
 	check(draw(1, kStart, nullptr) == last && image(L"object") == before, "流体化は素通し");
 
-	item<FILTER_ITEM_BUTTON>(0, L"品質::キャッシュを消す")->callback2(&g_edit, nullptr, g_tables[0]->name, L"品質::キャッシュを消す");
-	check(logged({ "キャッシュを消す", "まだ動きません" }), "ボタンのログ");
+	test_moves(fluid);
+	check(logged({ "計算の時間", "320x180", "分割 1" }), "計算の時間のログ");
+
+	auto* const button = item<FILTER_ITEM_BUTTON>(0, L"品質::キャッシュを消す");
+	button->callback2(&g_edit, nullptr, L"流体化", button->name);
+	check(logged({ "消すキャッシュはありません" }), "「流体化」には、まだキャッシュがない");
+	item<FILTER_ITEM_BUTTON>(0, L"品質::事前計算")->callback2(&g_edit, nullptr, g_tables[0]->name, L"品質::事前計算");
+	check(logged({ "事前計算", "まだ動きません" }), "ボタンのログ");
 	check(g_log_errors == 0, "エラーのログがない");
 
 	g_tables[0]->func_destroy(11, fluid);
+	const size_t lines = g_log.size();
+	g_clear_cache(&g_edit);
+	check(g_log.size() == lines, "消えた効果のキャッシュには触らない");
 	load<void (*)()>(dll, "UninitializePlugin")();
 	FreeLibrary(dll);
 	return true;

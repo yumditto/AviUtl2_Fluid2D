@@ -39,5 +39,6 @@ EXTERN_C __declspec(dllexport) COMMON_PLUGIN_TABLE* GetCommonPluginTable(void) {
 EXTERN_C __declspec(dllexport) void RegisterPlugin(HOST_APP_TABLE* app) {
 	app->register_filter_plugin(f2d::fluid_table());
 	app->register_filter_plugin(f2d::fluidize_table());
+	app->register_clear_cache_handler([](EDIT_SECTION*) { f2d::clear_all_fluids(); });  // 本体の「キャッシュを破棄」
 	f2d::host().edit = app->create_edit_handle();
 }
