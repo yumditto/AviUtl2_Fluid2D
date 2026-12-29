@@ -3,9 +3,12 @@
 // - 使う側は、全体で1つの鍵を掛けてから呼ぶ（命令の列は1つしかないため）
 #pragma once
 #include <d3d11_1.h>
+#include <dxgi1_4.h>
 #include <wrl/client.h>
 
 #include <array>
+#include <limits>
+#include <optional>
 #include <string>
 
 namespace f2d::sim {
@@ -23,6 +26,12 @@ public:
 	ID3D11DeviceContext* context() const { return context_.Get(); }
 	// デバイスが変わるたびに増える。自前の物が古いデバイスの物かを見る
 	int generation() const { return generation_; }
+	// Windowsが知らせる、このプログラムがあとどれだけ使えるか（バイト）。分からなければ無限大
+	struct Free {
+		double vram = std::numeric_limits<double>::infinity(), memory = std::numeric_limits<double>::infinity();
+	};
+	Free free() const;
+	void pretend_free(std::optional<Free> free) { pretended_ = free; }	// テスト用：空きをこの量に見せる
 	// 使えなくなった理由（使えていれば S_OK）
 	HRESULT removed_reason() const { return device_ ? device_->GetDeviceRemovedReason() : S_OK; }
 	void reset();
@@ -50,6 +59,8 @@ private:
 	ComPtr<ID3D11DeviceContext> context_;
 	ComPtr<ID3D11DeviceContext1> context1_;
 	ComPtr<ID3DDeviceContextState> state_;	// 自前の状態
+	ComPtr<IDXGIAdapter3> adapter_;
+	std::optional<Free> pretended_;
 	int generation_ = 0;
 	mutable int textures_left_ = -1;
 };

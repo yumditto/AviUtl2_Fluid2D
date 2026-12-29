@@ -78,7 +78,7 @@ private:
 	int count_;
 };
 
-SimSetup read_setup(const SCENE_INFO& scene, const Reader& reader) {
+SimSetup read_setup(const SCENE_INFO& scene, const Reader& reader, bool saving) {
 	const auto& ui = ui::fluid();
 	SimSetup s;
 	s.width = scene.width;
@@ -86,6 +86,8 @@ SimSetup read_setup(const SCENE_INFO& scene, const Reader& reader) {
 	s.rate = scene.rate;
 	s.scale = scene.scale;
 	s.cell = cell_size(ui.sim_size->value);
+	if (saving && ui.save_size->value == ui::kSaveFull) s.cell = cell_size(ui::kSimFull);
+	if (saving && ui.save_size->value == ui::kSaveDouble) s.cell = cell_size(ui::kSimDouble);
 	s.texel = texel_size(ui.color_size->value);
 	s.substeps = ui.substeps->value;
 	if (!reader.value(ui.preroll, 0, s.preroll)) s.preroll = ui.preroll->value;
@@ -94,10 +96,10 @@ SimSetup read_setup(const SCENE_INFO& scene, const Reader& reader) {
 
 } // namespace
 
-std::shared_ptr<const Record> History::read(const FILTER_PROC_VIDEO& video) {
+std::shared_ptr<const Record> History::read(const FILTER_PROC_VIDEO& video, bool saving) {
 	const std::lock_guard lock(mutex_);
 	const Reader reader(video);
-	const SimSetup setup = read_setup(*video.scene, reader);
+	const SimSetup setup = read_setup(*video.scene, reader, saving);
 	std::string text = reader.sections();
 	std::vector<const Track*> moving;
 	for (const auto& t : tracks()) {

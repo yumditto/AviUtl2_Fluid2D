@@ -1,5 +1,6 @@
 #include "sim/device.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <iterator>
 #include <utility>
@@ -13,6 +14,7 @@ std::wstring hr_text(const wchar_t* what, HRESULT hr) {
 }
 
 void Device::reset() {
+	adapter_.Reset();
 	state_.Reset();
 	context1_.Reset();
 	context_.Reset();
@@ -60,7 +62,26 @@ bool Device::attach(ID3D11Device* device, std::wstring& error) {
 	context1_ = std::move(context1);
 	state_ = std::move(state);
 	generation_++;
+	ComPtr<IDXGIDevice> dxgi;
+	ComPtr<IDXGIAdapter> adapter;
+	if (SUCCEEDED(device_.As(&dxgi)) && SUCCEEDED(dxgi->GetAdapter(&adapter))) adapter.As(&adapter_);  // なくても動く
 	return true;
+}
+
+Device::Free Device::free() const {
+	if (pretended_) return *pretended_;
+	Free f;
+	const auto left = [this](DXGI_MEMORY_SEGMENT_GROUP group, double& out) {
+		DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+		if (!adapter_ || FAILED(adapter_->QueryVideoMemoryInfo(0, group, &info)) || info.Budget == 0) return;
+		out = std::min(out, std::max(static_cast<double>(info.Budget) - static_cast<double>(info.CurrentUsage), 0.0));
+	};
+	left(DXGI_MEMORY_SEGMENT_GROUP_LOCAL, f.vram);
+	left(DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, f.memory);  // GPUから見えるメインメモリ。VRAMを分けて持たないGPUでは0なので、見ない
+	MEMORYSTATUSEX memory{};
+	memory.dwLength = sizeof(memory);
+	if (GlobalMemoryStatusEx(&memory)) f.memory = std::min(f.memory, static_cast<double>(memory.ullAvailPhys));
+	return f;
 }
 
 bool Device::create_compute(const void* code, size_t size, ComPtr<ID3D11ComputeShader>& out, std::wstring& error) const {

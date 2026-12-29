@@ -1,14 +1,17 @@
 // core の単体テスト
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <random>
 #include <string>
+#include <vector>
 
 #include "core/alias.h"
 #include "core/checkpoint.h"
 #include "core/grid.h"
 #include "core/half.h"
 #include "core/record.h"
+#include "core/share.h"
 #include "core/stepping.h"
 
 namespace {
@@ -103,6 +106,10 @@ void test_half() {
 	CHECK(half_to_float(0x7bff) == 65504.0f);
 	CHECK(half_to_float(0x0001) == 1.0f / 16777216.0f);
 	CHECK(half_to_float(0x7c00) > 1e30f);
+	using f2d::float_to_half;
+	bool same = true;
+	for (uint16_t h = 0x0400; h <= 0x3c00; h++) same = same && float_to_half(half_to_float(h)) == h;
+	CHECK(same && float_to_half(0.0f) == 0 && float_to_half(-1.0f) == 0 && float_to_half(5.0f) == 0x3c00);
 }
 
 void test_record() {
@@ -256,10 +263,41 @@ void test_checkpoints() {
 	CHECK(e.shelf.vram().size() <= 30);
 }
 
+// 複数の流体で、使ってよい量を分け合う
+void test_share() {
+	using f2d::Holder;
+	using f2d::share_out;
+	// 1つだけなら、設定の上限か、全体の上限
+	CHECK(share_out(10.0, 3.0, {}).limit == 3.0 && share_out(2.0, 3.0, {}).limit == 2.0);
+	// 描かれている物どうしは同じ量ずつ。描かれている物は空にしない
+	const std::vector<Holder> active = { { 5.0, 9, true }, { 5.0, 9, true } };
+	auto s = share_out(9.0, 5.0, active);
+	CHECK(s.limit == 3.0 && s.empty.empty());
+	// 描かれていない物は、足りないときだけ、古い順に空にする
+	const std::vector<Holder> old = { { 4.0, 3, false }, { 4.0, 1, false }, { 0.0, 0, false }, { 4.0, 2, false }, { 2.0, 9, true } };
+	s = share_out(20.0, 4.0, old);
+	CHECK(s.limit == 4.0 && s.empty.empty());
+	s = share_out(12.0, 4.0, old);
+	CHECK(s.limit == 4.0 && s.empty == std::vector<size_t>({ 1, 3 }));
+	s = share_out(0.0, 4.0, old);
+	CHECK(s.limit == 0.0 && s.empty == std::vector<size_t>({ 1, 3, 0 }));
+
+	// 空きが少し動いても、上限は動かない。減ったときは、必ず半分より下にする
+	f2d::SteadyLimit limit;
+	const double first = limit.update(100.0);
+	CHECK(first <= 50.0 && first >= 40.0);
+	CHECK(limit.update(95.0) == first && limit.update(110.0) == first);
+	CHECK(limit.update(60.0) <= 30.0 && limit.update(100.0) == first);
+	const double infinity = std::numeric_limits<double>::infinity();
+	f2d::SteadyLimit unknown;  // 空きが分からないとき
+	CHECK(unknown.update(infinity) == infinity && unknown.update(infinity) == infinity && share_out(infinity, 3.0, old).limit == 3.0);
+}
+
 } // namespace
 
 int main() {
 	test_record();
+	test_share();
 	test_checkpoints();
 	test_alias();
 	test_log_values();

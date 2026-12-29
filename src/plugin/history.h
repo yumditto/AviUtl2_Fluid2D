@@ -13,7 +13,8 @@ namespace f2d {
 class History {
 public:
 	// 「流体」の今の設定。前と変わっていなければ、前に読んだ物をそのまま返す（移動がなければ、すぐ終わる）
-	std::shared_ptr<const Record> read(const FILTER_PROC_VIDEO& video);
+	// saving なら、升目の大きさは「書き出し」の設定で決める
+	std::shared_ptr<const Record> read(const FILTER_PROC_VIDEO& video, bool saving);
 
 private:
 	std::mutex mutex_;

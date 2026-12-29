@@ -2,6 +2,7 @@
 #include <d3d11.h>
 
 #include <algorithm>
+#include <cmath>
 #include <exception>
 #include <map>
 #include <memory>
@@ -13,8 +14,10 @@
 #include "host.h"
 #include "items.h"
 #include "log.h"
+#include "overlay.h"
+#include "redraw.h"
 #include "sim/look.h"
-#include "sim/simulation.h"
+#include "sim/pool.h"
 
 namespace f2d {
 
@@ -51,7 +54,8 @@ private:
 
 struct Instance {
 	History history;
-	sim::Simulation simulation;
+	sim::Fluid preview{ gpu().pool };
+	std::unique_ptr<sim::Fluid> saving;	 // 書き出しの品質が違うときだけ使う。プレビューの状態を残しておくため
 	sim::Look look;
 	TimeLog times;
 	bool failed = false;  // 同じ失敗を毎フレームログに出さない
@@ -64,14 +68,16 @@ auto& instances() {
 }
 
 void clear(Instance& inst) {
-	const auto usage = inst.simulation.usage();
-	const auto& same = inst.simulation.fingerprint().report();
-	const double mb = static_cast<double>(usage.state_bytes) / 1e6;
-	inst.simulation.clear();
+	auto& simulation = inst.preview.simulation;
+	const auto& same = simulation.fingerprint().report();
+	const size_t vram = simulation.cached().vram().size(), memory = simulation.cached().memory().size();
+	const double mb = simulation.state_bytes() / 1e6;
+	simulation.clear();
+	inst.saving.reset();
 	std::wstring different = std::to_wstring(same.different);
 	if (same.different) different += L"（最初は " + std::to_wstring(same.first) + L" フレーム目）";
-	log::info(L"キャッシュを消した：VRAM %d フレーム分 %.0f MB、メモリ %d フレーム分 %.0f MB。計算した数 %lld、そのうち前の結果と比べた数 %lld、違った数 %ls", static_cast<int>(usage.vram_count),
-			  static_cast<double>(usage.vram_count) * mb, static_cast<int>(usage.memory_count), static_cast<double>(usage.memory_count) * mb, inst.simulation.computed(),
+	log::info(L"キャッシュを消した：VRAM %d フレーム分 %.0f MB、メモリ %d フレーム分 %.0f MB。計算した数 %lld、そのうち前の結果と比べた数 %lld、違った数 %ls", static_cast<int>(vram),
+			  static_cast<double>(vram) * mb, static_cast<int>(memory), static_cast<double>(memory) * mb, simulation.computed(),
 			  same.compared, different.c_str());
 }
 
@@ -105,7 +111,29 @@ sim::View read_view() {
 	}
 }
 
-bool paint(ID3D11Texture2D* target, Instance& inst, const std::shared_ptr<const Record>& record, int frame, std::wstring& error) {
+// 「キャッシュの状態」の中身
+overlay::Cache read_cache(const sim::Simulation& simulation, int frames, int now) {
+	overlay::Cache c;
+	c.now = now;
+	c.held.resize(static_cast<size_t>(std::max(frames, 1)));
+	const auto mark = [&](const auto& states, overlay::Held held) {
+		for (const auto& [frame, state] : states)
+			if (frame >= 0 && frame < frames) c.held[static_cast<size_t>(frame)] = held;
+	};
+	const auto& cached = simulation.cached();
+	mark(cached.memory(), overlay::Held::Memory);
+	mark(cached.vram(), overlay::Held::Vram);
+	const auto part = [&](size_t count) { return std::to_wstring(count) + L"フレーム " + std::to_wstring(std::lround(static_cast<double>(count) * simulation.state_bytes() / 1e6)) + L" MB"; };
+	const auto& same = simulation.fingerprint().report();
+	c.vram = L"VRAM " + part(cached.vram().size());
+	c.memory = L"メモリ " + part(cached.memory().size()) + L"（" + std::to_wstring(cached.interval()) + L"フレームごと）";
+	c.compared = L"計算し直して比べた数 " + std::to_wstring(same.compared) + L"、違った数 " + std::to_wstring(same.different);
+	return c;
+}
+
+bool paint(ID3D11Texture2D* target, Instance& inst, const FILTER_PROC_VIDEO& video, bool saving, std::wstring& error) {
+	const auto& ui = ui::fluid();
+	const auto record = inst.history.read(video, saving);
 	if (!target) {
 		error = L"オブジェクトの画像がない";
 		return false;
@@ -116,9 +144,23 @@ bool paint(ID3D11Texture2D* target, Instance& inst, const std::shared_ptr<const 
 	auto& device = gpu().device;
 	if (!device.attach(d3d.Get(), error)) return false;
 	const sim::StateScope scope(device);
-	if (!inst.simulation.advance(device, record, frame, read_limits(), error)) return false;
-	for (const double ms : inst.simulation.take_times()) inst.times.add(ms, record->setup, inst.simulation.solver().grid());
-	return inst.look.draw(device, inst.simulation.solver(), inst.simulation.state(), read_view(), read_look(), target, error);
+	const bool separate = saving && ui.save_size->value != ui::kSaveSame;
+	if (!separate) inst.saving.reset();
+	else if (!inst.saving) inst.saving = std::make_unique<sim::Fluid>(gpu().pool);
+	sim::Fluid& fluid = separate ? *inst.saving : inst.preview;
+	// 書き出しでは、必ず最後まで計算する
+	const double seconds = saving ? sim::Simulation::kNoLimit : ui.wait->value;
+	if (!gpu().pool.advance(device, fluid, { record, video.object->frame, read_limits(), seconds, video.scene->rendering_id }, error)) return false;
+	auto& simulation = fluid.simulation;
+	for (const double ms : simulation.take_times()) inst.times.add(ms, record->setup, simulation.solver().grid());
+	if (!inst.look.draw(device, simulation.solver(), simulation.state(), read_view(), read_look(), target, error)) return false;
+	if (ui.view->value == ui::kViewCache) overlay::draw_cache(device, target, read_cache(simulation, video.object->frame_e - video.object->frame_s + 1, video.object->frame));
+	if (!simulation.done()) {
+		const auto [done, total] = simulation.progress();
+		overlay::draw_progress(device, target, done, total);
+		redraw::ask();
+	}
+	return true;
 }
 
 bool draw(FILTER_PROC_VIDEO* video) {
@@ -127,7 +169,7 @@ bool draw(FILTER_PROC_VIDEO* video) {
 	if (!inst || w <= 0 || h <= 0) return false;
 	video->set_image_data(nullptr, w, h);
 	std::wstring error;
-	const bool ok = paint(video->get_image_texture2d(), *inst, inst->history.read(*video), video->object->frame, error);
+	const bool ok = paint(video->get_image_texture2d(), *inst, *video, host().saving(), error);
 	if (!ok) {
 		if (!inst->failed) log::error(L"流体を描けない：%ls", error.c_str());
 		video->clear_image_resource(L"object", PIXEL_RGBA(0, 0, 0, 0));
@@ -147,8 +189,8 @@ bool func_proc_video(FILTER_PROC_VIDEO* video) {
 }
 
 void* func_create(int64_t effect_id) {
-	auto* inst = new Instance();
 	const std::lock_guard lock(gpu().mutex);
+	auto* inst = new Instance();
 	instances()[effect_id] = inst;
 	return inst;
 }

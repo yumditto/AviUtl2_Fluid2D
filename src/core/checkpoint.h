@@ -21,13 +21,13 @@ public:
 	static constexpr int kInterval = 30;  // 間隔が「自動」のとき（フレーム）
 	static constexpr size_t kLeast = 2;	  // VRAMに要る数（計算の元と先）。メモリも、これより少なければ使わない
 
-	// interval は0で自動。vram と memory は、置いてよい状態の数
-	void set_limits(int interval, size_t vram, size_t memory) {
+	// interval は0で自動。vram と memory は、置いてよい状態の数。減ったときは、target から遠い物から手放す
+	void set_limits(int interval, size_t vram, size_t memory, int target = 0) {
 		const Limits asked{ interval > 0 ? interval : kInterval, std::max(vram, kLeast), memory >= kLeast ? memory : 0 };
 		if (asked == asked_) return;
 		if (asked.interval != asked_.interval) interval_ = asked.interval;
 		asked_ = limits_ = asked;
-		fit();
+		fit(target);
 	}
 	// 新しく作れなかったとき：今ある数までにする。続けられなければ false
 	bool shrink_vram() {
@@ -38,7 +38,7 @@ public:
 	void shrink_memory() {
 		limits_.memory = memory_.size() + spare_memory_.size();
 		if (limits_.memory < kLeast) limits_.memory = 0;
-		fit();
+		fit(0);
 	}
 
 	// 全部を手放す
@@ -49,6 +49,14 @@ public:
 		spare_memory_.clear();
 		limits_ = asked_;
 		interval_ = asked_.interval;
+	}
+	void clear_vram() {
+		vram_.clear();
+		spare_vram_.clear();
+	}
+	void clear_memory() {
+		memory_.clear();
+		spare_memory_.clear();
 	}
 	// frame から後ろの状態を捨てる（入れ物は使い回す）
 	void drop_from(int frame) {
@@ -91,6 +99,9 @@ public:
 
 	const States& vram() const { return vram_; }
 	const States& memory() const { return memory_; }
+	// 使い回すために残している入れ物も入れた数
+	size_t vram_total() const { return vram_.size() + spare_vram_.size(); }
+	size_t memory_total() const { return memory_.size() + spare_memory_.size(); }
 	int interval() const { return interval_; }
 
 private:
@@ -130,9 +141,9 @@ private:
 		return std::min_element(vram_.begin(), vram_.end(), [&](const auto& a, const auto& b) { return order(a.first) < order(b.first); });
 	}
 	// 上限に収める
-	void fit() {
+	void fit(int target) {
 		while (vram_.size() + spare_vram_.size() > limits_.vram) {
-			if (spare_vram_.empty()) vram_.erase(vram_.begin());
+			if (spare_vram_.empty()) vram_.erase(victim(target, std::nullopt));
 			else spare_vram_.pop_back();
 		}
 		while (memory_.size() > limits_.memory) {

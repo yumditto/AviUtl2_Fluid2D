@@ -1,6 +1,8 @@
 // 流れを1フレーム進める（docs/01_構成案.md の2章）
 #pragma once
+#include <memory>
 #include <optional>
+#include <utility>
 
 #include "core/grid.h"
 #include "core/params.h"
@@ -23,12 +25,13 @@ struct FluidState {
 	static size_t bytes(const Grid& grid);	// 1フレーム分の大きさ
 };
 
+// 計算の途中の入れ物。中身は1フレームの計算が終わったら要らないので、同じ升目の流体どうしで分け合う
 class Solver {
 public:
-	bool prepare(Device& device, const Grid& grid, std::wstring& error);
-	void set_setup(const SimSetup& setup);
-	// これからの計算に使う、フレームの値を決める
-	bool use(Device& device, const FrameParams& params, std::wstring& error);
+	// このデバイスと升目の物。まだなければ作る。作れなければ nullptr
+	static std::shared_ptr<Solver> share(Device& device, const Grid& grid, std::wstring& error);
+	// これからの計算に使う値を決める
+	bool use(Device& device, const SimSetup& setup, const FrameParams& params, std::wstring& error);
 	// from の次のフレームの状態を to に作る（from は変えない。from と to は別の物）
 	void step_frame(Device& device, const FluidState& from, const FluidState& to);
 	// 今の状態から次に使う圧力（確認表示用。状態は変えない）
@@ -38,17 +41,17 @@ public:
 	const Device::Texture& flow() const { return velocity_[1]; }
 
 	const Grid& grid() const { return grid_; }
-	const Stepping& stepping() const { return stepping_; }
 	ID3D11Buffer* constants() const { return step_constants_.Get(); }
 
 private:
+	bool prepare(Device& device, const Grid& grid, std::wstring& error);
 	void add_forces(Device& device, const FluidState& state);
 	void solve_pressure(Device& device);
 
-	SimSetup setup_;
+	ID3D11Device* device_ = nullptr;  // どのデバイスの物か
 	Grid grid_;
 	Stepping stepping_;
-	std::optional<FrameParams> params_;	 // 今の定数を作った値
+	std::optional<std::pair<SimSetup, FrameParams>> used_;	// 今の定数を作った値
 	Multigrid multigrid_;
 	Device::Texture velocity_[2], heat_[2], smoke_;	 // 計算の途中
 	ComPtr<ID3D11Buffer> step_constants_, last_constants_;	// 最後の1回だけ、1フレーム分を冷まして消す

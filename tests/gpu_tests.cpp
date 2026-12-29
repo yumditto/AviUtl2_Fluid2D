@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "sim/look.h"
+#include "sim/pool.h"
 #include "sim/readback.h"
 #include "sim/simulation.h"
 #include "sim/state_check.h"
@@ -257,9 +258,9 @@ void test_cache(ID3D11Device* d3d) {
 			CHECK(ok(s.advance(device, record, f, c.limits, error), error));
 			const auto [i, added] = right.try_emplace(f, save(device, s));
 			if (!added) same = same && save(device, s) == i->second;
-			CHECK(s.usage().vram_count <= c.most_vram && s.usage().memory_count <= c.most_memory);
+			CHECK(s.cached().vram().size() <= c.most_vram && s.cached().memory().size() <= c.most_memory);
 		}
-		std::printf("控え：間隔 %3d、VRAM %2d、メモリ %3d → 計算した数 %lld\n", c.limits.interval, static_cast<int>(s.usage().vram_count), static_cast<int>(s.usage().memory_count), s.computed());
+		std::printf("控え：間隔 %3d、VRAM %2d、メモリ %3d → 計算した数 %lld\n", c.limits.interval, static_cast<int>(s.cached().vram().size()), static_cast<int>(s.cached().memory().size()), s.computed());
 		CHECK(same);
 		CHECK(all_same(device, s, s.computed() - 101));	 // 始まる前の6 ＋ 95
 	}
@@ -299,7 +300,7 @@ void test_change(ID3D11Device* d3d) {
 	// 消すと始めから計算し直し、前と同じ結果になる
 	before = s.computed();
 	s.clear();
-	CHECK(s.usage().vram_count == 0 && s.usage().memory_count == 0);
+	CHECK(s.cached().vram().size() == 0 && s.cached().memory().size() == 0);
 	CHECK(ok(s.advance(device, changed, 95, tight, error), error));
 	CHECK(s.computed() - before == 101 && all_same(device, s, 101));
 
@@ -353,6 +354,99 @@ void test_fingerprint(ID3D11Device* d3d) {
 	CHECK(f.report().compared == 4);
 }
 
+// 待つ時間を過ぎたら途中で止め、続きから進む。着いた絵は、一度に計算したときと同じ
+void test_wait(ID3D11Device* d3d) {
+	Device device;
+	std::wstring error;
+	CHECK(device.attach(d3d, error));
+	const StateScope scope(device);
+	const auto record = std::make_shared<const Record>(moving_record());
+	Simulation straight, s;
+	CHECK(ok(straight.advance(device, record, 40, {}, error), error));
+	CHECK(straight.done() && straight.progress().done == 46 && straight.progress().total == 46);  // 始まる前の6も入れる
+	const CacheLimits least{ 0, 0.0, 0.0 };	 // いちばん少ない置き場所でも進む
+	for (int step = 1; step <= 46; step++) {
+		CHECK(ok(s.advance(device, record, 40, least, error, 0.0), error));	 // 0秒なら、1フレームだけ進む
+		CHECK(s.progress().done == step && s.done() == (step == 46) && s.computed() == step);
+	}
+	CHECK(save(device, s) == save(device, straight));
+	CHECK(ok(s.advance(device, record, 40, least, error, 0.0), error) && s.done() && s.computed() == 46);
+}
+
+// 複数の流体で、VRAMとメモリの全体の量と、待つ時間を分け合う
+void test_pool(ID3D11Device* d3d) {
+	Device device;
+	std::wstring error;
+	CHECK(device.attach(d3d, error));
+	const StateScope scope(device);
+	const auto free = device.free();
+	std::printf("空き：VRAM %.0f MB、メモリ %.0f MB\n", free.vram / 1e6, free.memory / 1e6);
+	CHECK(free.vram >= 0.0 && free.memory > 0.0);
+
+	const auto record = std::make_shared<const Record>(moving_record());
+	const double size = state_bytes(*record);
+	std::map<int, Saved> right;
+	{
+		Simulation s;
+		for (const int f : { 50, 60, 70 }) {
+			CHECK(ok(s.advance(device, record, f, {}, error), error));
+			right[f] = save(device, s);
+		}
+	}
+	Pool pool;
+	Fluid a(pool), b(pool);
+	auto c = std::make_unique<Fluid>(pool);
+	int64_t drawing = 0;
+	const auto pretend = [&] {	// 全体で VRAM 32、メモリ 22 に見せる（使えるのは約半分）
+		double used_vram = 0.0, used_memory = 0.0;
+		for (const Fluid* f : { &a, &b, c.get() }) {
+			if (!f) continue;
+			used_vram += f->simulation.vram_bytes();
+			used_memory += f->simulation.memory_bytes();
+		}
+		device.pretend_free(Device::Free{ size * 32 - used_vram, size * 22 - used_memory });
+	};
+	const auto draw = [&](std::initializer_list<Fluid*> fluids, int frame, double seconds = Simulation::kNoLimit) {
+		drawing++;
+		for (Fluid* f : fluids) {
+			pretend();
+			CHECK(ok(pool.advance(device, *f, { record, frame, { 5, size * 20, size * 10 }, seconds, drawing }, error), error));
+			if (f->simulation.done() && right.count(frame)) CHECK(save(device, f->simulation) == right[frame]);
+		}
+	};
+	const auto vram = [](const Fluid& f) { return f.simulation.cached().vram().size(); };
+	const auto memory = [](const Fluid& f) { return f.simulation.cached().memory().size(); };
+	const auto total = [&] { return vram(a) + vram(b) + (c ? vram(*c) : 0); };
+	draw({ &a }, 50);
+	CHECK(vram(a) <= 16 && vram(a) >= 13 && memory(a) >= 4 && memory(a) <= 10);
+	// 2つになったら半分ずつ。先に多く使っていた物も、次に描くときに減らす
+	for (int i = 0; i < 2; i++) draw({ &a, &b }, 60);
+	CHECK(total() <= 16 && vram(a) >= 6 && vram(b) >= 6 && memory(a) + memory(b) <= 11);
+	// a と b が描かれなくなったら、c のために空ける
+	for (int f = 60; f <= 85; f++) draw({ c.get() }, f);
+	CHECK(total() <= 16 && vram(*c) >= 13);
+	CHECK(vram(a) == 0 && vram(b) == 0 && memory(a) == 0 && memory(b) == 0);
+	c.reset();
+	draw({ &a, &b }, 60);  // 空にされても、同じ絵
+
+	// 待つ時間は、1回の描画の中で分け合う。時間がなくても1フレームは進む
+	a.simulation.clear();
+	b.simulation.clear();
+	draw({ &a, &b }, 60, 0.0);
+	CHECK(a.simulation.progress().done == 1 && b.simulation.progress().done == 1 && !a.simulation.done());
+	draw({ &a, &b }, 60);
+	CHECK(a.simulation.done() && b.simulation.done());
+
+	// テクスチャを作れないときは、ほかの流体の分を空けてやり直す
+	a.simulation.clear();
+	draw({ &b }, 60);
+	CHECK(vram(b) > 0);
+	device.limit_textures(3);  // 状態1つ分だけ。計算には2つ要る
+	CHECK(!pool.advance(device, a, { record, 60, {}, Simulation::kNoLimit, ++drawing }, error) && vram(b) == 0);
+	device.limit_textures(-1);
+	draw({ &a, &b }, 60);
+}
+
 // テクスチャを作れなくなっても、残す数を減らして続ける
 void test_shortage(ID3D11Device* d3d) {
 	Device device;
@@ -374,7 +468,7 @@ void test_shortage(ID3D11Device* d3d) {
 	};
 	for (const int textures : { 6, 8, 20 }) {  // 1つの状態に3枚
 		CHECK(ok(run(textures), error));
-		CHECK(save(device, s) == expected && static_cast<int>(s.usage().vram_count + s.usage().memory_count) <= textures / 3);
+		CHECK(save(device, s) == expected && static_cast<int>(s.cached().vram().size() + s.cached().memory().size()) <= textures / 3);
 	}
 	// 2つも置けなければ、理由を返す。余裕ができたら元どおり
 	CHECK(!run(4) && !error.empty());
@@ -550,7 +644,7 @@ int main(int argc, char** argv) {
 		const char* name;
 		void (*run)(ID3D11Device*);
 	} tests[] = { { "pressure", test_pressure }, { "plume", test_plume }, { "order", test_order },
-				  { "cache", test_cache },		 { "change", test_change },		{ "fingerprint", test_fingerprint }, { "shortage", test_shortage },
+				  { "cache", test_cache },		 { "change", test_change },		{ "fingerprint", test_fingerprint }, { "wait", test_wait }, { "pool", test_pool }, { "shortage", test_shortage },
 				  { "extreme", test_extreme },	 { "smoke", test_smoke }, { "look", test_look },   { "device", test_device } };
 	for (const auto& t : tests)
 		if (argc < 2 || std::any_of(argv + 1, argv + argc, [&](const char* a) { return std::strcmp(a, t.name) == 0; })) t.run(device.Get());

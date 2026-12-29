@@ -129,6 +129,9 @@ SCENE_INFO g_scene{};
 OBJECT_INFO g_object{};
 OBJECT_IMAGE_PARAM g_param{};
 void (*g_clear_cache)(EDIT_SECTION*) = nullptr;
+EDIT_INFO g_info{};
+int g_state = EDIT_HANDLE::EDIT_STATE_EDIT;
+int g_redraws = 0;	// 描き直しを頼まれた数（カーソルが同じ位置に置き直された数）
 
 // 項目に付けた移動。区間の始まりのシーンのフレーム → 値。間はまっすぐ移る
 std::map<std::wstring, std::map<int, double>> g_moves;
@@ -174,6 +177,15 @@ void setup_edit() {
 	e.get_object_section_frame = [](OBJECT_HANDLE, int section) { return g_moves.empty() ? kStart : std::next(g_moves.begin()->second.begin(), section)->first; };
 	e.find_effect = [](OBJECT_HANDLE, LPCWSTR name) -> EFFECT_HANDLE { return std::wcscmp(name, L"流体") == 0 ? &g_tables[0] : nullptr; };
 	e.get_effect_id = [](EFFECT_HANDLE) -> int64_t { return 11; };
+	g_info.layer = 2;
+	g_info.frame = 77;
+	e.info = &g_info;
+	e.set_cursor_layer_frame = [](int layer, int frame) { g_redraws += layer == 2 && frame == 77 ? 1 : 100; };
+	g_handle.get_edit_state = [] { return g_state; };
+	g_handle.call_edit_section_param = [](void* param, void (*edit)(void*, EDIT_SECTION*)) {
+		edit(param, &g_edit);
+		return true;
+	};
 }
 
 void setup_video() {
@@ -198,6 +210,7 @@ std::vector<float> draw(int table, int scene_frame, void* userdata) {
 	g_scene.height = kHeight;
 	g_scene.rate = kFps;
 	g_scene.scale = 1;
+	g_scene.rendering_id++;
 	g_object.effect_id = 11 + table;
 	g_object.frame_s = kStart;
 	g_object.frame_e = kEnd;
@@ -264,6 +277,77 @@ void test_moves(void* fluid) {
 	check(g_log.size() == lines + 1 && g_log.back().find("キャッシュを消した") != std::string::npos, "本体のキャッシュを破棄");
 }
 
+// メインスレッドの仕事を回して、描き直しを頼まれるのを待つ。ms を過ぎても来なければ false
+bool wait_redraw(int ms) {
+	const int before = g_redraws;
+	const ULONGLONG end = GetTickCount64() + static_cast<ULONGLONG>(ms);
+	while (g_redraws == before && GetTickCount64() < end) {
+		MSG m;
+		while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+		Sleep(1);
+	}
+	return g_redraws == before + 1;
+}
+
+// 計算が間に合わないときは途中の絵に帯を重ね、描き直しを頼んで続きから進む
+void test_wait(void* fluid) {
+	constexpr int kFrame = kStart + 5, kSteps = 60 + 5;	 // 始まる前の1秒も入れる
+	constexpr size_t kRow = static_cast<size_t>(kWidth) * 4;
+	auto* const wait = item<FILTER_ITEM_TRACK>(0, L"品質::待つ時間");
+	const auto right = draw(0, kFrame, fluid);
+	const auto same_rows = [&](const std::vector<float>& a, int from, int to) {
+		return std::equal(a.begin() + static_cast<ptrdiff_t>(kRow) * from, a.begin() + static_cast<ptrdiff_t>(kRow) * to, right.begin() + static_cast<ptrdiff_t>(kRow) * from);
+	};
+	const auto has_band = [&](const std::vector<float>& a) { return a[a.size() - 1] == 1.0f && a[a.size() - kRow + 3] == 1.0f; };
+	check(!has_band(right), "計算が終わった絵に、帯はない");
+	check(!wait_redraw(100), "計算が終わっていれば、描き直しは頼まない");
+	const double before_wait = wait->value;
+	wait->value = 0.0;	// 1回に1フレームだけ進む
+	clear_cache();
+	int draws = 1;
+	auto pixels = draw(0, kFrame, fluid);
+	check(has_band(pixels), "途中の絵の帯");
+	const size_t bar = pixels.size() - kRow;
+	check(pixels[bar + 2] > pixels[bar + kRow - 2], "帯の左の端は、進んだ分の色");
+	while (has_band(pixels) && draws < 1000) {
+		check(wait_redraw(2000), "途中なら、描き直しを頼む");
+		pixels = draw(0, kFrame, fluid);
+		draws++;
+	}
+	check(draws == kSteps && pixels == right, "続きから進んで、正しい絵になる：" + std::to_string(draws));
+	check(!wait_redraw(100), "正しい絵になったら、もう頼まない");
+
+	// 再生している間は頼まず、止まってから頼む
+	clear_cache();
+	g_state = EDIT_HANDLE::EDIT_STATE_PLAY;
+	check(has_band(draw(0, kFrame, fluid)) && !wait_redraw(500), "再生中は描き直しを頼まない");
+	g_state = EDIT_HANDLE::EDIT_STATE_EDIT;
+	check(wait_redraw(2000), "再生が止まったら頼む");
+	// 書き出しは、待つ時間によらず最後まで計算する
+	g_state = EDIT_HANDLE::EDIT_STATE_SAVE;
+	check(draw(0, kFrame, fluid) == right, "書き出しは最後まで計算する");
+
+	// 書き出しの品質を変えても、プレビューの分は残る
+	wait->value = before_wait;
+	auto* const size = item<FILTER_ITEM_SELECT>(0, L"品質::書き出し");
+	const int before = clear_cache();
+	draw(0, kFrame, fluid);
+	size->value = 1;  // 等倍
+	const auto fine = draw(0, kFrame, fluid);
+	check(fine != right && !has_band(fine), "書き出しの品質");
+	g_state = EDIT_HANDLE::EDIT_STATE_EDIT;
+	check(draw(0, kFrame, fluid) == right, "プレビューの絵は変わらない");
+	size->value = 0;
+
+	// キャッシュの状態：上の端に重ねる。ほかは結果の絵のまま
+	auto* const view = item<FILTER_ITEM_SELECT>(0, L"表示");
+	view->value = 6;
+	const auto cache = draw(0, kFrame, fluid);
+	view->value = 0;
+	check(cache[3] == 1.0f && !same_rows(cache, 0, 10) && same_rows(cache, kHeight / 2, kHeight), "キャッシュの状態の表示");
+	check(clear_cache() - before == kSteps, "書き出しの品質と表示を変えても、プレビューの分は計算し直さない");
+}
+
 template <typename T>
 T load(HMODULE dll, const char* name) {
 	const auto f = reinterpret_cast<T>(reinterpret_cast<void*>(GetProcAddress(dll, name)));
@@ -304,6 +388,7 @@ bool run(const wchar_t* path) {
 	void* fluid = g_tables[0]->func_create(11);
 	item<FILTER_ITEM_TRACK>(0, L"発生源1::Y")->value = 50.0;
 	auto* view = item<FILTER_ITEM_SELECT>(0, L"表示");
+	item<FILTER_ITEM_TRACK>(0, L"品質::待つ時間")->value = 60.0;  // 遅い所でも、途中で止まらないように
 
 	// 再生して、途中の絵を覚える
 	std::map<int, std::vector<float>> played;
@@ -346,6 +431,7 @@ bool run(const wchar_t* path) {
 	check(draw(1, kStart, nullptr) == last && image(L"object") == before, "流体化は素通し");
 
 	test_moves(fluid);
+	test_wait(fluid);
 	check(logged({ "計算の時間", "320x180", "分割 1" }), "計算の時間のログ");
 
 	auto* const button = item<FILTER_ITEM_BUTTON>(0, L"品質::キャッシュを消す");

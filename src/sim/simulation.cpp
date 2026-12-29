@@ -1,6 +1,7 @@
 #include "sim/simulation.h"
 
 #include <algorithm>
+#include <chrono>
 #include <utility>
 
 namespace f2d::sim {
@@ -14,20 +15,18 @@ constexpr int kFirst = std::numeric_limits<int>::min();	 // 始まる前も入�
 
 } // namespace
 
-// 計算の結果の短い値（fingerprint_）は残す。設定が同じなら、次に計算し直したときも同じ結果になるはずなので
-void Simulation::clear() { states_.clear(); }
-
 // 設定の記録を受け取り、変わったフレームから後ろの状態を捨てる
 bool Simulation::accept(Device& device, std::shared_ptr<const Record> record, std::wstring& error) {
 	const Grid grid = make_grid(record->setup.width, record->setup.height, record->setup.cell, record->setup.texel);
-	if (generation_ != device.generation() || grid != solver_.grid()) {
+	if (generation_ != device.generation() || grid != solver_->grid()) {
 		generation_ = 0;  // 途中で失敗したら、次も作り直す
 		states_.clear();
 		fingerprint_.drop_from(kFirst);
 		pacer_ = {};
 		clock_ = {};
-		if (!solver_.prepare(device, grid, error)) return false;
-		solver_.set_setup(record->setup);
+		solver_.reset();
+		solver_ = Solver::share(device, grid, error);
+		if (!solver_) return false;
 		generation_ = device.generation();
 	} else if (record != record_) {
 		const int change = first_change(*record_, *record);
@@ -37,16 +36,16 @@ bool Simulation::accept(Device& device, std::shared_ptr<const Record> record, st
 			states_.drop_from(from);
 			fingerprint_.drop_from(from);
 		}
-		if (record_->setup != record->setup) solver_.set_setup(record->setup);
 	}
 	record_ = std::move(record);
+	preroll_ = make_stepping(record_->setup).preroll;
 	return true;
 }
 
 bool Simulation::take_vram(Device& device, int target, std::optional<int> in_use, FluidState& out, std::wstring& error) {
 	for (;;) {
 		out = states_.take_vram(target, in_use);
-		if (out || out.create(device, solver_.grid(), error)) return true;
+		if (out || out.create(device, solver_->grid(), error)) return true;
 		out = {};
 		if (!states_.shrink_vram()) return false;  // 上限まで置けないときは、今ある分だけで続ける
 	}
@@ -55,7 +54,7 @@ bool Simulation::take_vram(Device& device, int target, std::optional<int> in_use
 // target 以前で、いちばん後ろの状態をVRAMに用意する。なければ、何もない状態から始める
 bool Simulation::start_from(Device& device, int target, int& frame, std::wstring& error) {
 	const auto nearest = states_.nearest(target);
-	frame = nearest.value_or(-solver_.stepping().preroll);
+	frame = nearest.value_or(-preroll_);
 	if (states_.vram().count(frame)) return true;
 	FluidState state;
 	if (!take_vram(device, target, std::nullopt, state, error)) return false;
@@ -69,7 +68,7 @@ void Simulation::keep_in_memory(Device& device, int frame) {
 	if (!states_.wants_memory(frame)) return;
 	FluidState state = states_.take_memory();
 	std::wstring error;	 // 作れなければ、今ある分だけで続ける
-	if (!state && !state.create(device, solver_.grid(), error, Device::Place::Memory)) {
+	if (!state && !state.create(device, solver_->grid(), error, Device::Place::Memory)) {
 		states_.shrink_memory();
 		return;
 	}
@@ -77,18 +76,20 @@ void Simulation::keep_in_memory(Device& device, int frame) {
 	states_.put_memory(frame, std::move(state));
 }
 
-bool Simulation::advance(Device& device, std::shared_ptr<const Record> record, int frame, const CacheLimits& limits, std::wstring& error) {
+bool Simulation::advance(Device& device, std::shared_ptr<const Record> record, int frame, const CacheLimits& limits, std::wstring& error, double seconds) {
+	const auto begin = std::chrono::steady_clock::now();
+	const auto late = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count() >= seconds; };
 	if (!accept(device, std::move(record), error)) return false;
-	const size_t size = FluidState::bytes(solver_.grid());
-	states_.set_limits(limits.interval, count_in(limits.vram, size), count_in(limits.memory, size));
+	const size_t size = FluidState::bytes(solver_->grid());
 	const int target = std::max(frame, 0);
+	states_.set_limits(limits.interval, count_in(limits.vram, size), count_in(limits.memory, size), target);
 	int at = 0;
 	if (!start_from(device, target, at, error)) return false;
-	while (at < target) {
+	for (const int from = at; at < target && (at == from || !late());) {
 		FluidState next;
-		if (!take_vram(device, target, at, next, error) || !solver_.use(device, record_->at(at + 1), error)) return false;
+		if (!take_vram(device, target, at, next, error) || !solver_->use(device, record_->setup, record_->at(at + 1), error)) return false;
 		clock_.begin(device);
-		solver_.step_frame(device, states_.vram().at(at), next);
+		solver_->step_frame(device, states_.vram().at(at), next);
 		clock_.end(device);
 		fingerprint_.add(device, at + 1, next);	 // 流れの計算ではないので、時間に入れない
 		states_.put_vram(++at, std::move(next));
@@ -98,8 +99,9 @@ bool Simulation::advance(Device& device, std::shared_ptr<const Record> record, i
 		fingerprint_.collect(device);
 		for (double ms = 0.0; clock_.take(device, ms);) times_.push_back(ms);
 	}
-	frame_ = target;
-	return solver_.use(device, record_->at(target), error);	 // 確認表示の圧力も、このフレームの値で計算する
+	frame_ = at;
+	target_ = target;
+	return solver_->use(device, record_->setup, record_->at(at), error);	 // 確認表示の圧力も、このフレームの値で計算する
 }
 
 } // namespace f2d::sim
