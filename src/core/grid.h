@@ -12,9 +12,12 @@ struct Grid {
 	int levels = 0;			 // マルチグリッドの段数（いちばん細かい段も入れる）
 	int left = 0, top = 0;	 // 画面の左上が、左上から何番目の升目か
 	double cell = 0.0;		 // 升目1つの大きさ（px）
+	int smoke_x = 0, smoke_y = 0;  // 煙の画像の大きさ（升目と同じ範囲）
+	double texel = 0.0;		 // 煙の画像の1画素の大きさ（px）
 
 	bool operator==(const Grid&) const = default;
 };
-Grid make_grid(int width, int height, double cell);
+// cell と texel は 0.5〜4 の、2倍ずつの値
+Grid make_grid(int width, int height, double cell, double texel);
 
 } // namespace f2d

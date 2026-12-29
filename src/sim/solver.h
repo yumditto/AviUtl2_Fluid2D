@@ -12,9 +12,12 @@ namespace f2d::sim {
 struct FluidState {
 	Device::Texture velocity;  // 32bit×2、(nx+1)×(ny+1)。升目の左の辺の横向きと、上の辺の縦向き（px/秒）
 	Device::Texture heat;	   // 16bit×2、nx×ny。熱と燃料
+	Device::Texture smoke;	   // 16bit×4、smoke_x×smoke_y。発生源1〜4の煙の量
 
 	bool create(Device& device, const Grid& grid, std::wstring& error);
 	void clear(Device& device) const;  // 何もない、止まった状態
+	void copy_from(Device& device, const FluidState& other) const;
+	static size_t bytes(const Grid& grid);	// 1フレーム分の大きさ
 };
 
 class Solver {
@@ -40,9 +43,9 @@ private:
 	Grid grid_;
 	Stepping stepping_;
 	Multigrid multigrid_;
-	Device::Texture velocity_[2], heat_[2];	 // 計算の途中
-	ComPtr<ID3D11Buffer> step_constants_, last_constants_;	// 最後の1回だけ、1フレーム分を冷ます
-	ComPtr<ID3D11ComputeShader> emit_, force_, divergence_, project_, advect_velocity_, correct_velocity_, advect_heat_, correct_heat_;
+	Device::Texture velocity_[2], heat_[2], smoke_;	 // 計算の途中
+	ComPtr<ID3D11Buffer> step_constants_, last_constants_;	// 最後の1回だけ、1フレーム分を冷まして消す
+	ComPtr<ID3D11ComputeShader> emit_, force_, divergence_, project_, advect_velocity_, correct_velocity_, advect_heat_, correct_heat_, advect_smoke_;
 };
 
 } // namespace f2d::sim

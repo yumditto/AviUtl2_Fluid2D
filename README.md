@@ -5,7 +5,7 @@
 - 「流体」：煙や炎を出すメディアオブジェクト
 - 「流体化」：掛けた絵を溶かす・流すフィルタ効果
 
-**今は S1（計算の核）です。** 「流体」は、流速・圧力・温度の確認表示までできています。煙の絵はまだありません。「流体化」は素通しです。
+**今は S1（計算の核）です。** 「流体」は、発生源1つの煙が立ちのぼる所までできています。「流体化」は素通しです。
 
 ## 入れ方
 
@@ -15,7 +15,7 @@
 
 - プラグイン（Windows）：Visual Studio 2022、Windows SDK（fxc）、CMake、[aviutl2-cli](https://github.com/sevenc-nanashi/aviutl2-cli) を入れて `au2 release`。`release/` に `.au2pkg.zip` ができます
 - テスト：`cmake -S . -B build && cmake --build build && ctest --test-dir build`。Windows では、計算シェーダーのテストと、偽の本体でプラグインを動かすテストも動きます
-- 絵を見る：`fluidcli 出力先のフォルダー view=velocity,pressure,heat last=119`（Windows）。AviUtl2 なしで連番のPNGを作ります
+- 絵を見る：`fluidcli 出力先のフォルダー view=result,velocity last=119`（Windows）。AviUtl2 なしで連番のPNGを作ります
 
 設計と決定事項の記録は [docs/](docs/README.md) にあります。
 

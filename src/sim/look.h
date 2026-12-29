@@ -5,15 +5,15 @@
 
 namespace f2d::sim {
 
-enum class View { Velocity = 0, Pressure = 1, Heat = 2 };  // view_cs.hlsl の kind
+enum class View { Velocity = 0, Pressure = 1, Heat = 2, Result = 3 };	// 2まで：view_cs.hlsl の kind
 
 class Look {
 public:
-	// target（画面と同じ大きさ）に確認表示を描く。StateScope の中で呼ぶ
-	bool draw(Device& device, Solver& solver, const FluidState& state, View view, ID3D11Texture2D* target, std::wstring& error);
+	// target（画面と同じ大きさ）に、煙の絵か確認表示を描く。StateScope の中で呼ぶ
+	bool draw(Device& device, Solver& solver, const FluidState& state, View view, const LookParams& params, ID3D11Texture2D* target, std::wstring& error);
 
 private:
-	ComPtr<ID3D11ComputeShader> view_;
+	ComPtr<ID3D11ComputeShader> view_, smoke_;
 	Device::Texture own_;  // target に直接書けないときだけ使う
 	int generation_ = 0;
 };

@@ -37,15 +37,17 @@ int fail(const std::wstring& error) {
 
 int main(int argc, char** argv) {
 	SimParams p;
+	LookParams look_params;
 	int first = 0, last = 119, step = 1;
 	std::vector<std::pair<std::string, View>> outputs;
 	bool hardware = false;
-	const std::map<std::string, View> views = { { "velocity", View::Velocity }, { "pressure", View::Pressure }, { "heat", View::Heat } };
+	const std::map<std::string, View> views = { { "result", View::Result }, { "velocity", View::Velocity }, { "pressure", View::Pressure }, { "heat", View::Heat } };
 	std::map<std::string, int*> ints = { { "width", &p.width }, { "height", &p.height },	   { "rate", &p.rate }, { "scale", &p.scale },
 										 { "first", &first },	{ "last", &last },		   { "step", &step },	{ "substeps", &p.substeps } };
 	std::map<std::string, double*> numbers = { { "cell", &p.cell },			{ "preroll", &p.preroll },	 { "buoyancy", &p.buoyancy },
 											   { "cooling", &p.cooling },	{ "x", &p.source.x },		 { "y", &p.source.y },
-											   { "size", &p.source.size },	{ "blur", &p.source.blur },	 { "heat", &p.source.heat } };
+											   { "size", &p.source.size },	{ "blur", &p.source.blur },	 { "heat", &p.source.heat },
+											   { "smoke", &p.source.smoke }, { "fade", &p.fade }, { "texel", &p.texel }, { "density", &look_params.density } };
 	if (argc < 2) return fail(L"使い方：fluidcli 出力先のフォルダー [名前=値 …]");
 	for (int i = 2; i < argc; i++) {
 		const std::string arg = argv[i];
@@ -61,7 +63,7 @@ int main(int argc, char** argv) {
 		else if (name == "gpu") hardware = value == "1";
 		else return fail(L"分からない引数がある");
 	}
-	if (outputs.empty()) return fail(L"view に velocity、pressure、heat のどれかを書いてください");
+	if (outputs.empty()) return fail(L"view に result、velocity、pressure、heat のどれかを書いてください");
 
 	ComPtr<ID3D11Device> d3d;
 	const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
@@ -83,9 +85,13 @@ int main(int argc, char** argv) {
 		if (!simulation.advance(device, p, frame, error)) return fail(error);
 		for (const double ms : simulation.take_times()) sum += ms, measured++;
 		for (const auto& [name, view] : outputs) {
-			if (!look.draw(device, simulation.solver(), simulation.state(), view, target.texture.Get(), error)) return fail(error);
+			if (!look.draw(device, simulation.solver(), simulation.state(), view, look_params, target.texture.Get(), error)) return fail(error);
 			Pixels pixels;
 			if (!read_texture(device, target.texture.Get(), pixels, error)) return fail(error);
+			for (size_t i = 0; i < pixels.values.size(); i += 4) {	 // PNG は乗算しないアルファ
+				float* const v = &pixels.values[i];
+				for (int c = 0; c < 3 && v[3] > 0.0f; c++) v[c] /= v[3];
+			}
 			std::vector<unsigned char> bytes(pixels.values.size());
 			std::transform(pixels.values.begin(), pixels.values.end(), bytes.begin(), [](float v) { return static_cast<unsigned char>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)); });
 			char number[16];

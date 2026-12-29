@@ -62,6 +62,8 @@ double cell_size(int choice) {
 	}
 }
 
+double texel_size(int choice) { return choice == ui::kColorHalf ? 2.0 : choice == ui::kColorDouble ? 0.5 : 1.0; }
+
 SimParams read_params(const SCENE_INFO& scene) {
 	const auto& ui = ui::fluid();
 	const auto& source = ui.source[0];
@@ -71,24 +73,39 @@ SimParams read_params(const SCENE_INFO& scene) {
 	p.rate = scene.rate;
 	p.scale = scene.scale;
 	p.cell = cell_size(ui.sim_size->value);
+	p.texel = texel_size(ui.color_size->value);
 	p.substeps = ui.substeps->value;
 	p.preroll = ui.preroll->value;
 	p.buoyancy = ui.buoyancy->value / 100.0;
 	p.cooling = ui.cooling->value;
+	p.fade = ui.fade->value;
 	p.source.x = source.x->value;
 	p.source.y = source.y->value;
 	p.source.size = source.size->value;
 	p.source.blur = source.blur->value;
 	p.source.heat = source.heat->value / 100.0;
+	p.source.smoke = source.smoke->value / 100.0;
 	return p;
 }
 
-// S1の前半では煙がまだないので、「結果」でも流速を出す
+LookParams read_look() {
+	const auto& ui = ui::fluid();
+	const PIXEL_RGBA c = ui.source[0].color->value.get_color();
+	LookParams p;
+	p.color[0] = c.r / 255.0f;
+	p.color[1] = c.g / 255.0f;
+	p.color[2] = c.b / 255.0f;
+	p.density = ui.density->value / 100.0;
+	return p;
+}
+
+// まだ作っていない表示では、「結果」を出す
 sim::View read_view() {
 	switch (ui::fluid().view->value) {
+	case ui::kViewVelocity: return sim::View::Velocity;
 	case ui::kViewPressure: return sim::View::Pressure;
 	case ui::kViewHeat: return sim::View::Heat;
-	default: return sim::View::Velocity;
+	default: return sim::View::Result;
 	}
 }
 
@@ -105,7 +122,7 @@ bool paint(ID3D11Texture2D* target, Instance& inst, const SimParams& params, int
 	const sim::StateScope scope(device);
 	if (!inst.simulation.advance(device, params, frame, error)) return false;
 	for (const double ms : inst.simulation.take_times()) inst.times.add(ms, params, inst.simulation.solver().grid());
-	return inst.look.draw(device, inst.simulation.solver(), inst.simulation.state(), read_view(), target, error);
+	return inst.look.draw(device, inst.simulation.solver(), inst.simulation.state(), read_view(), read_look(), target, error);
 }
 
 bool draw(FILTER_PROC_VIDEO* video) {

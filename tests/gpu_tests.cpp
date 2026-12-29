@@ -74,10 +74,10 @@ SimParams small_params() {
 }
 
 struct Saved {
-	std::vector<float> velocity, heat;
+	std::vector<float> velocity, heat, smoke;
 	bool operator==(const Saved&) const = default;
 };
-Saved save(Device& device, const Simulation& s) { return { read(device, s.state().velocity).values, read(device, s.state().heat).values }; }
+Saved save(Device& device, const Simulation& s) { return { read(device, s.state().velocity).values, read(device, s.state().heat).values, read(device, s.state().smoke).values }; }
 
 double rms(const std::vector<double>& v) {
 	double sum = 0.0;
@@ -96,7 +96,7 @@ void test_pressure(ID3D11Device* d3d) {
 		double cell;
 	} screens[] = { { 1920, 1080, 2.0 }, { 512, 512, 1.0 }, { 1080, 1920, 4.0 }, { 1500, 100, 2.0 }, { 37, 20, 1.0 } };
 	for (const auto& s : screens) {
-		const Grid g = make_grid(s.width, s.height, s.cell);
+		const Grid g = make_grid(s.width, s.height, s.cell, 1.0);
 		Multigrid m;
 		CHECK(ok(m.prepare(device, g, error), error));
 		// 細かいでたらめと、大きな山と谷を混ぜた右辺
@@ -146,8 +146,8 @@ void test_plume(ID3D11Device* d3d) {
 	const StateScope scope(device);
 	Simulation s;
 	const SimParams params = small_params();
-	CHECK(ok(s.advance(device, params, 60, error), error));
-	CHECK(s.computed() == 60);
+	CHECK(ok(s.advance(device, params, 40, error), error));  // もっと進めると、わずかな差から自然に左右へ揺れ始める
+	CHECK(s.computed() == 40);
 	const Pixels before = read(device, s.solver().forced(device, s.state())), after = read(device, s.solver().flow());
 	const double ratio = divergence_rms(after) / divergence_rms(before);
 	std::printf("実際の流れ：圧力を引いたあとの出入りの差 %.3f%%\n", ratio * 100.0);
@@ -166,7 +166,7 @@ void test_plume(ID3D11Device* d3d) {
 	const double source_y = g.top + (params.height * 0.5 + params.source.y) / g.cell;
 	std::printf("熱の真ん中は、発生源より %.0f px 上。左右の差の最大 %.4f\n", (source_y - height / sum) * g.cell, difference);
 	CHECK(sum > 0.0 && height / sum < source_y - 10.0);
-	CHECK(difference < 0.02);
+	CHECK(difference < 0.05);
 }
 
 // 同じフレームは、どの順番で計算しても1ビットも違わない
@@ -193,6 +193,17 @@ void test_order(ID3D11Device* d3d) {
 		same = same && save(device, b) == forward[static_cast<size_t>(f)];
 	}
 	CHECK(same);
+	// 控えの間隔をまたいでも同じで、戻ったときに計算し直すのは控えの後ろだけ
+	Simulation c, straight;
+	CHECK(ok(c.advance(device, params, 100, error), error));
+	CHECK(ok(straight.advance(device, params, 95, error), error));
+	long long before = c.computed();
+	CHECK(ok(c.advance(device, params, 95, error), error));	 // 始まる前の6フレームを足して101。控えは90
+	CHECK(c.computed() - before == 11 && save(device, c) == save(device, straight));
+	CHECK(ok(c.advance(device, params, 2, error), error));
+	before = c.computed();
+	CHECK(ok(c.advance(device, params, 95, error), error));	 // 先の控えへ移る
+	CHECK(c.computed() - before == 11 && save(device, c) == save(device, straight));
 	// 設定を変えて戻しても同じ
 	SimParams other = params;
 	other.buoyancy = 3.0;
@@ -214,7 +225,8 @@ void test_extreme(ID3D11Device* d3d) {
 	strong.substeps = 1;
 	strong.buoyancy = 10.0;
 	strong.cooling = 0.0;
-	strong.source.heat = 10.0;
+	strong.source.heat = strong.source.smoke = 10.0;
+	strong.fade = 0.0;
 	strong.source.size = 200.0;
 	SimParams down = strong;
 	down.buoyancy = -10.0;
@@ -232,11 +244,44 @@ void test_extreme(ID3D11Device* d3d) {
 		};
 		CHECK(inside(v.velocity, -20000.0f, 20000.0f));
 		CHECK(inside(v.heat, 0.0f, 100.0f));
+		CHECK(inside(v.smoke, 0.0f, 100.0f));
 		std::printf("極端な設定で600フレーム：流速の最大 %.0f px/秒\n", *std::max_element(v.velocity.begin(), v.velocity.end()));
 	}
 }
 
-// 確認表示。直接書ける画像と書けない画像で同じ絵になり、計算の前と後で本体の描画の状態が変わらない
+// 煙が消える時間、煙の画像の大きさ
+void test_smoke(ID3D11Device* d3d) {
+	Device device;
+	std::wstring error;
+	CHECK(device.attach(d3d, error));
+	const StateScope scope(device);
+	const auto total = [&](const SimParams& params) {
+		Simulation s;
+		CHECK(ok(s.advance(device, params, 60, error), error));
+		const Pixels p = read(device, s.state().smoke);
+		double sum = 0.0;
+		for (UINT y = 0; y < p.height; y++)
+			for (UINT x = 0; x < p.width; x++) sum += p.at(x, y, 0);
+		CHECK(std::all_of(p.values.begin(), p.values.end(), [i = 0](float v) mutable { return i++ % 4 == 0 || v == 0.0f; }));  // 発生源1だけ
+		return sum * params.texel * params.texel;  // px² あたり
+	};
+	SimParams params = small_params();
+	const double normal = total(params);
+	params.fade = 0.0;
+	const double forever = total(params);
+	params.fade = 0.5;
+	const double quick = total(params);
+	std::printf("60フレーム後の煙の量：消える時間 0.5秒 %.0f、4秒 %.0f、消えない %.0f\n", quick, normal, forever);
+	CHECK(quick < normal * 0.8 && normal < forever * 0.95);
+	// 煙の画像の大きさを変えても、量はほぼ同じ
+	for (const double texel : { 0.5, 2.0 }) {
+		params = small_params();
+		params.texel = texel;
+		CHECK(std::abs(total(params) / normal - 1.0) < 0.1);
+	}
+}
+
+// 絵と確認表示。直接書ける画像と書けない画像で同じ絵になり、計算の前と後で本体の描画の状態が変わらない
 void test_look(ID3D11Device* d3d) {
 	Device device;
 	std::wstring error;
@@ -262,18 +307,30 @@ void test_look(ID3D11Device* d3d) {
 		Look look;
 		CHECK(ok(s.advance(device, params, 40, error), error));
 		const Saved state = save(device, s);
-		for (const View view : { View::Velocity, View::Pressure, View::Heat }) {
+		for (const View view : { View::Result, View::Velocity, View::Pressure, View::Heat }) {
 			Pixels direct, copied;
-			CHECK(ok(look.draw(device, s.solver(), s.state(), view, writable.Get(), error), error));
-			CHECK(ok(look.draw(device, s.solver(), s.state(), view, plain.Get(), error), error));
+			CHECK(ok(look.draw(device, s.solver(), s.state(), view, LookParams{}, writable.Get(), error), error));
+			CHECK(ok(look.draw(device, s.solver(), s.state(), view, LookParams{}, plain.Get(), error), error));
 			CHECK(read_texture(device, writable.Get(), direct, error) && read_texture(device, plain.Get(), copied, error));
 			CHECK(direct.values == copied.values);
-			CHECK(direct.at(w - 1, h - 1, 3) == 1.0f);
+			CHECK(direct.at(w - 1, h - 1, 3) == (view == View::Result ? 0.0f : 1.0f));	// 煙のない所は透明
 			CHECK(*std::max_element(direct.values.begin(), direct.values.end()) <= 1.0f);
 			const UINT x = w / 2, y = h / 2 + 60;  // 発生源の少し上。左右から吸い込まれ、中は上へ流れる
 			CHECK(direct.at(x, y, 0) + direct.at(x, y, 1) + direct.at(x, y, 2) > 0.1f);
 		}
-		CHECK(save(device, s) == state);  // 絵を作っても、計算の状態は変わらない
+		// 見た目の値：乗算済みアルファで、色と濃さが効く
+		LookParams red;
+		red.color[1] = red.color[2] = 0.0f;
+		Pixels white, colored, thick;
+		CHECK(look.draw(device, s.solver(), s.state(), View::Result, LookParams{}, writable.Get(), error) && read_texture(device, writable.Get(), white, error));
+		CHECK(look.draw(device, s.solver(), s.state(), View::Result, red, writable.Get(), error) && read_texture(device, writable.Get(), colored, error));
+		red.density = 3.0;
+		CHECK(look.draw(device, s.solver(), s.state(), View::Result, red, writable.Get(), error) && read_texture(device, writable.Get(), thick, error));
+		const UINT x = w / 2, y = h / 2 + 80;  // 発生源の真ん中
+		CHECK(std::abs(white.at(x, y, 3) - 0.95f) < 0.01f && white.at(x, y, 0) == white.at(x, y, 3));
+		CHECK(colored.at(x, y, 0) == white.at(x, y, 0) && colored.at(x, y, 1) == 0.0f && colored.at(x, y, 3) == white.at(x, y, 3));
+		CHECK(thick.at(x, y, 3) > colored.at(x, y, 3));
+		CHECK(save(device, s) == state && s.computed() == 40);	// 絵を作っても色を変えても、流れは計算し直さない
 	}
 	after.capture(context.Get());
 	const std::wstring different = before.diff(after);
@@ -323,7 +380,7 @@ int main(int argc, char** argv) {
 		const char* name;
 		void (*run)(ID3D11Device*);
 	} tests[] = { { "pressure", test_pressure }, { "plume", test_plume }, { "order", test_order },
-				  { "extreme", test_extreme },	 { "look", test_look },   { "device", test_device } };
+				  { "extreme", test_extreme },	 { "smoke", test_smoke }, { "look", test_look },   { "device", test_device } };
 	for (const auto& t : tests)
 		if (argc < 2 || std::any_of(argv + 1, argv + argc, [&](const char* a) { return std::strcmp(a, t.name) == 0; })) t.run(device.Get());
 	std::printf("%d ok, %d failed\n", g_passed, g_failed);

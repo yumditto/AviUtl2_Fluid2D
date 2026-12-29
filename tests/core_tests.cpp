@@ -55,15 +55,17 @@ void test_log_values() {
 
 void test_grid() {
 	using namespace f2d;
-	const Grid full = make_grid(1920, 1080, 2.0);
-	CHECK(full.nx == 992 && full.ny == 576 && full.levels == 6 && full.left == 16 && full.top == 18);
+	const Grid full = make_grid(1920, 1080, 2.0, 1.0);
+	CHECK(full.nx == 992 && full.ny == 576 && full.levels == 6 && full.left == 16 && full.top == 16);
+	CHECK(full.smoke_x == 1984 && full.smoke_y == 1152);
 	for (const int w : { 1, 37, 640, 1280, 1920, 3840, 7680 }) {
 		for (const int h : { 1, 20, 480, 1080, 2160, 4320 }) {
 			for (const double cell : { 0.5, 1.0, 2.0, 4.0 }) {
-				const Grid g = make_grid(w, h, cell);
+				const Grid g = make_grid(w, h, cell, 2.0);
 				const int step = 1 << (g.levels - 1);
 				CHECK(g.nx % step == 0 && g.ny % step == 0 && g.nx / step <= Grid::kCoarsest && g.ny / step <= Grid::kCoarsest);
 				CHECK(g.left >= Grid::kMargin && g.top >= Grid::kMargin);
+				CHECK(g.smoke_x * 2.0 == g.nx * cell && g.smoke_y * 2.0 == g.ny * cell && std::fmod(g.left * cell, 2.0) == 0.0);
 				CHECK((g.nx - g.left - Grid::kMargin) * cell >= w && (g.ny - g.top - Grid::kMargin) * cell >= h);
 			}
 		}
