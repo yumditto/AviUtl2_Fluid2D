@@ -1,7 +1,7 @@
 #include "history.h"
 
 #include <algorithm>
-#include <array>
+#include <vector>
 
 #include "items.h"
 #include "log.h"
@@ -14,23 +14,82 @@ namespace {
 struct Track {
 	const FILTER_ITEM_TRACK* item;
 	double unit;
-	double& (*value)(FrameParams&);
+	double FrameParams::*value;	 // これか、source 番目の発生源の part に入れる
+	int source = 0;
+	float SourceParams::*part = nullptr;
+
+	void put(FrameParams& p, double v) const {
+		if (part) p.sources[static_cast<size_t>(source)].*part = static_cast<float>(v / unit);
+		else p.*value = v / unit;
+	}
 };
 
-const auto& tracks() {
-	static const auto& ui = ui::fluid();
-	static const auto& source = ui.source[0];
-	static const std::array list = {
-		Track{ ui.buoyancy, 100.0, [](FrameParams& p) -> double& { return p.buoyancy; } },
-		Track{ ui.cooling, 1.0, [](FrameParams& p) -> double& { return p.cooling; } },
-		Track{ ui.fade, 1.0, [](FrameParams& p) -> double& { return p.fade; } },
-		Track{ source.x, 1.0, [](FrameParams& p) -> double& { return p.source.x; } },
-		Track{ source.y, 1.0, [](FrameParams& p) -> double& { return p.source.y; } },
-		Track{ source.size, 1.0, [](FrameParams& p) -> double& { return p.source.size; } },
-		Track{ source.blur, 1.0, [](FrameParams& p) -> double& { return p.source.blur; } },
-		Track{ source.heat, 100.0, [](FrameParams& p) -> double& { return p.source.heat; } },
-		Track{ source.smoke, 100.0, [](FrameParams& p) -> double& { return p.source.smoke; } },
-	};
+SourceKind source_kind(int choice) {
+	switch (choice) {
+	case ui::kSourcePoint: return SourceKind::Point;
+	case ui::kSourceLine: return SourceKind::Line;
+	case ui::kSourceCircle: return SourceKind::Ring;
+	case ui::kSourceBox: return SourceKind::Box;
+	case ui::kSourceEdge: return SourceKind::Edge;
+	default: return SourceKind::None;  // 「レイヤー」は、まだ動かない
+	}
+}
+Edge source_edge(int choice) {
+	switch (choice) {
+	case ui::kEdgeTop: return Edge::Top;
+	case ui::kEdgeLeft: return Edge::Left;
+	case ui::kEdgeRight: return Edge::Right;
+	default: return Edge::Bottom;
+	}
+}
+Timing source_timing(int choice) { return choice == ui::kTimingOnce ? Timing::Once : choice == ui::kTimingInterval ? Timing::Interval : Timing::Always; }
+Border border(int choice) { return choice == ui::kBorderWall ? Border::Wall : choice == ui::kBorderLoop ? Border::Loop : Border::Open; }
+
+// 今の選び方で計算に効く項目だけを並べ、選ぶだけの値は base に入れる
+// 使っていない項目（隠れている物）は初期値のままにするので、変えても計算し直さない
+std::vector<Track> used_tracks(FrameParams& base) {
+	const auto& ui = ui::fluid();
+	std::vector<Track> list = { { ui.buoyancy, 100.0, &FrameParams::buoyancy }, { ui.cooling, 1.0, &FrameParams::cooling }, { ui.fade, 1.0, &FrameParams::fade } };
+	base = {};
+	base.sources = {};
+	for (int k = 0; k < std::min(ui.source_count->value, kMaxSources); k++) {
+		const auto& items = ui.source[k];
+		SourceParams& s = base.sources[static_cast<size_t>(k)];
+		s.kind = source_kind(items.kind->value);
+		if (s.kind == SourceKind::None) continue;
+		s.timing = source_timing(items.timing->value);
+		const auto add = [&](const FILTER_ITEM_TRACK* item, float SourceParams::*part, double unit = 1.0) { list.push_back({ item, unit, nullptr, k, part }); };
+		if (s.kind == SourceKind::Edge) {
+			s.edge = source_edge(items.edge->value);
+		} else {
+			add(items.x, &SourceParams::x);
+			add(items.y, &SourceParams::y);
+		}
+		if (s.kind == SourceKind::Line) {
+			add(items.x2, &SourceParams::x2);
+			add(items.y2, &SourceParams::y2);
+		}
+		if (s.kind == SourceKind::Box) {
+			add(items.width, &SourceParams::width);
+			add(items.height, &SourceParams::height);
+			add(items.angle, &SourceParams::angle);
+		} else if (s.kind != SourceKind::Edge) {
+			add(items.size, &SourceParams::size);
+		}
+		add(items.smoke, &SourceParams::smoke, 100.0);
+		add(items.heat, &SourceParams::heat, 100.0);
+		add(items.speed, &SourceParams::speed);
+		add(items.direction, &SourceParams::direction);
+		add(items.radial, &SourceParams::radial);
+		if (s.kind != SourceKind::Edge) add(items.inherit, &SourceParams::inherit, 100.0);
+		add(items.start, &SourceParams::start);
+		if (s.timing != Timing::Once) add(items.end, &SourceParams::end);
+		if (s.timing == Timing::Interval) add(items.interval, &SourceParams::interval);
+		if (s.timing != Timing::Always) add(items.length, &SourceParams::length);
+		add(items.blur, &SourceParams::blur);
+		add(items.noise, &SourceParams::noise, 100.0);
+		add(items.noise_size, &SourceParams::noise_size);
+	}
 	return list;
 }
 
@@ -91,6 +150,7 @@ SimSetup read_setup(const SCENE_INFO& scene, const Reader& reader, bool saving) 
 	s.texel = texel_size(ui.color_size->value);
 	s.substeps = ui.substeps->value;
 	if (!reader.value(ui.preroll, 0, s.preroll)) s.preroll = ui.preroll->value;
+	s.borders = { border(ui.border_left->value), border(ui.border_top->value), border(ui.border_right->value), border(ui.border_bottom->value) };
 	return s;
 }
 
@@ -100,9 +160,13 @@ std::shared_ptr<const Record> History::read(const FILTER_PROC_VIDEO& video, bool
 	const std::lock_guard lock(mutex_);
 	const Reader reader(video);
 	const SimSetup setup = read_setup(*video.scene, reader, saving);
+	FrameParams base;
+	const std::vector<Track> tracks = used_tracks(base);
 	std::string text = reader.sections();
+	for (const auto& source : base.sources)
+		text += "|" + std::to_string(static_cast<int>(source.kind)) + "," + std::to_string(static_cast<int>(source.edge)) + "," + std::to_string(static_cast<int>(source.timing));
 	std::vector<const Track*> moving;
-	for (const auto& t : tracks()) {
+	for (const auto& t : tracks) {
 		const std::string value = reader.text(t.item);
 		text += "\n" + value;
 		if (Reader::moves(value)) moving.push_back(&t);
@@ -114,7 +178,7 @@ std::shared_ptr<const Record> History::read(const FILTER_PROC_VIDEO& video, bool
 			warned_ = true;
 			v = t.item->value;
 		}
-		t.value(p) = v / t.unit;
+		t.put(p, v);
 	};
 	if (record_ && record_->setup == setup && text == text_) {
 		// 文字列に出ない変化（時間制御など）を見つけるため、何か所かの値も比べる
@@ -130,11 +194,13 @@ std::shared_ptr<const Record> History::read(const FILTER_PROC_VIDEO& video, bool
 	}
 	auto record = std::make_shared<Record>();
 	record->setup = setup;
-	for (const auto& t : tracks()) put(t, 0, record->frames.front());
+	record->frames.front() = base;
+	for (const auto& t : tracks) put(t, 0, record->frames.front());
 	if (!moving.empty()) {
 		record->frames.resize(static_cast<size_t>(reader.count()), record->frames.front());
 		for (int i = 1; i < reader.count(); i++)
 			for (const Track* t : moving) put(*t, i, record->frames[static_cast<size_t>(i)]);
+		record->link_motion();
 		record->shorten();
 	}
 	record_ = std::move(record);

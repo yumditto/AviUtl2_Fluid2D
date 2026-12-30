@@ -48,14 +48,21 @@ bool Pool::advance(Device& device, Fluid& fluid, const Request& r, std::wstring&
 		spent_ = 0.0;
 	}
 	fluid.drawn_ = round_;
-	// 途中の絵の続きなら、短く待つ。最後まで計算するとき（書き出し）は変えない
-	const bool again = fluid.target_ == r.frame && r.seconds < Simulation::kNoLimit;
-	const double wait = (again ? std::min(r.seconds, kAgain) : r.seconds) - spent_;
 	const auto begin = std::chrono::steady_clock::now();
+	const auto since = [](std::chrono::steady_clock::time_point t) { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count(); };
+	const bool changed = fluid.record_ && fluid.record_ != r.record && first_change(*fluid.record_, *r.record) != kNoChange;
+	const bool dragged = changed && fluid.changed_at_ && since(*fluid.changed_at_) < kDragging;
+	fluid.record_ = r.record;
+	// 途中の絵の続きや、ドラッグの途中なら、短く待つ。最後まで計算するとき（書き出し）は変えない
+	double wait = r.seconds;
+	if (r.seconds < Simulation::kNoLimit && dragged) wait = std::min(wait, kDragWait);
+	else if (r.seconds < Simulation::kNoLimit && fluid.target_ == r.frame) wait = std::min(wait, kAgain);
+	wait -= spent_;
 	const CacheLimits limits = share(device, fluid, r.limits);
 	const auto run = [&] { return fluid.simulation.advance(device, r.record, r.frame, limits, error, wait); };
 	const bool ok = run() || (empty_others(fluid) && run());  // VRAMが足りないときは、ほかの流体の分を空けてやり直す
-	spent_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+	spent_ += since(begin);
+	if (changed) fluid.changed_at_ = std::chrono::steady_clock::now();
 	fluid.target_ = ok && !fluid.simulation.done() ? r.frame : -1;
 	return ok;
 }

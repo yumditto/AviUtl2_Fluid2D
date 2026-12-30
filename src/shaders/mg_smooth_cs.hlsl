@@ -7,7 +7,5 @@ RWTexture2D<float> pressure : register(u0);
 void csmain(uint3 id : SV_DispatchThreadID) {
 	const int2 c = int2(id.x * 2 + ((id.y + color) & 1), id.y);
 	if (any(c >= size)) return;
-	// 範囲の外を読むと0（Direct3D の決まり）
-	const float sum = pressure[c - int2(1, 0)] + pressure[c + int2(1, 0)] + pressure[c - int2(0, 1)] + pressure[c + int2(0, 1)];
-	pressure[c] = (sum - right[c]) / weight(c);
+	pressure[c] = (NEIGHBORS(pressure, c) - right[c]) / weight(c);
 }

@@ -2,6 +2,7 @@
 //   fluidcli 出力先のフォルダー [名前=値 …]
 //   例：fluidcli out width=1280 height=720 last=119 view=velocity,heat
 //   x=-500,500 のように2つ書くと、最初のフレームから最後のフレームまで、まっすぐ動かす
+//   発生源は4つまで。2.x=100 のように、番号を付けて書く（1番目は付けなくてよい）。kind は point・line・ring・box・bottom・top・left・right
 //   絵は「view の名前_フレーム番号.png」。view を並べると、1回の計算で全部を書く
 #include <d3d11.h>
 
@@ -13,6 +14,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -45,32 +47,58 @@ int main(int argc, char** argv) {
 	int first = 0, last = 119, step = 1;
 	std::vector<std::pair<std::string, View>> outputs;
 	bool hardware = false;
-	const std::map<std::string, View> views = { { "result", View::Result }, { "velocity", View::Velocity }, { "pressure", View::Pressure }, { "heat", View::Heat } };
+	const std::map<std::string, View> views = { { "result", View::Result }, { "velocity", View::Velocity }, { "pressure", View::Pressure }, { "heat", View::Heat }, { "source", View::Source } };
 	std::map<std::string, int*> ints = { { "width", &setup.width }, { "height", &setup.height }, { "rate", &setup.rate }, { "scale", &setup.scale },
 										 { "first", &first },		{ "last", &last },			 { "step", &step },		  { "substeps", &setup.substeps } };
 	std::map<std::string, double*> numbers = { { "cell", &setup.cell }, { "texel", &setup.texel }, { "preroll", &setup.preroll }, { "density", &look_params.density } };
-	const std::map<std::string, double& (*)(FrameParams&)> tracks = {
-		{ "buoyancy", [](FrameParams& p) -> double& { return p.buoyancy; } },
-		{ "cooling", [](FrameParams& p) -> double& { return p.cooling; } },
-		{ "fade", [](FrameParams& p) -> double& { return p.fade; } },
-		{ "x", [](FrameParams& p) -> double& { return p.source.x; } },
-		{ "y", [](FrameParams& p) -> double& { return p.source.y; } },
-		{ "size", [](FrameParams& p) -> double& { return p.source.size; } },
-		{ "blur", [](FrameParams& p) -> double& { return p.source.blur; } },
-		{ "heat", [](FrameParams& p) -> double& { return p.source.heat; } },
-		{ "smoke", [](FrameParams& p) -> double& { return p.source.smoke; } },
+	const std::map<std::string, double FrameParams::*> tracks = { { "buoyancy", &FrameParams::buoyancy }, { "cooling", &FrameParams::cooling }, { "fade", &FrameParams::fade } };
+	using S = SourceParams;
+	const std::map<std::string, float S::*> source_tracks = {
+		{ "x", &S::x },			  { "y", &S::y },			{ "x2", &S::x2 },				{ "y2", &S::y2 },		{ "size", &S::size },	{ "box_width", &S::width },
+		{ "box_height", &S::height }, { "angle", &S::angle },	{ "blur", &S::blur },			{ "smoke", &S::smoke }, { "heat", &S::heat },	{ "speed", &S::speed },
+		{ "direction", &S::direction }, { "radial", &S::radial }, { "inherit", &S::inherit }, { "start", &S::start }, { "end", &S::end },	{ "interval", &S::interval },
+		{ "length", &S::length }, { "noise", &S::noise },	{ "noise_size", &S::noise_size },
+	};
+	// 選ぶ値
+	const auto kind = [](S& s, const std::string& v) {
+		const std::map<std::string, SourceKind> names = { { "none", SourceKind::None }, { "point", SourceKind::Point }, { "line", SourceKind::Line }, { "ring", SourceKind::Ring }, { "box", SourceKind::Box }, { "bottom", SourceKind::Edge }, { "top", SourceKind::Edge }, { "left", SourceKind::Edge }, { "right", SourceKind::Edge } };
+		if (!names.count(v)) return false;
+		s.kind = names.at(v);
+		s.edge = v == "top" ? Edge::Top : v == "left" ? Edge::Left : v == "right" ? Edge::Right : Edge::Bottom;
+		return true;
+	};
+	// 「1つの値」か「始めと終わりの値」
+	const auto range = [](const std::string& text) {
+		const size_t comma = text.find(',');
+		const double a = std::atof(text.c_str());
+		return std::pair(a, comma == std::string::npos ? a : std::atof(text.c_str() + comma + 1));
 	};
 	if (argc < 2) return fail(L"使い方：fluidcli 出力先のフォルダー [名前=値 …]");
 	for (int i = 2; i < argc; i++) {
 		const std::string arg = argv[i];
 		const size_t at = arg.find('=');
 		const std::string name = arg.substr(0, at), value = at == std::string::npos ? "" : arg.substr(at + 1);
+		// 「2.x=100」は、2番目の発生源
+		const bool numbered = name.size() > 2 && name[1] == '.' && name[0] >= '1' && name[0] < '1' + kMaxSources;
+		const size_t source = numbered ? static_cast<size_t>(name[0] - '1') : 0;
+		const std::string part = numbered ? name.substr(2) : name;
 		if (ints.count(name)) *ints[name] = std::atoi(value.c_str());
 		else if (numbers.count(name)) *numbers[name] = std::atof(value.c_str());
-		else if (tracks.count(name)) {	// x=-500 で動かない、x=-500,500 で始めから終わりまで動く
-			tracks.at(name)(begin) = std::atof(value.c_str());
-			const size_t comma = value.find(',');
-			tracks.at(name)(end) = comma == std::string::npos ? tracks.at(name)(begin) : std::atof(value.c_str() + comma + 1);
+		else if (tracks.count(name)) std::tie(begin.*tracks.at(name), end.*tracks.at(name)) = range(value);
+		else if (source_tracks.count(part)) {
+			std::tie(begin.sources[source].*source_tracks.at(part), end.sources[source].*source_tracks.at(part)) = range(value);
+			if (begin.sources[source].kind == SourceKind::None) begin.sources[source].kind = SourceKind::Point;
+		}
+		else if (part == "kind" && kind(begin.sources[source], value)) {}
+		else if (part == "timing" && (value == "always" || value == "once" || value == "interval"))
+			begin.sources[source].timing = value == "once" ? Timing::Once : value == "interval" ? Timing::Interval : Timing::Always;
+		else if (part == "color") {	 // 16進の6桁
+			const long c = std::strtol(value.c_str(), nullptr, 16);
+			look_params.colors[source] = { static_cast<float>(c >> 16 & 255) / 255.0f, static_cast<float>(c >> 8 & 255) / 255.0f, static_cast<float>(c & 255) / 255.0f };
+		}
+		else if (name == "border") {  // 左・上・右・下を、open、wall、loop の頭文字で。例：border=wowo
+			const auto of = [&](size_t i) { return i < value.size() && value[i] == 'w' ? Border::Wall : i < value.size() && value[i] == 'l' ? Border::Loop : Border::Open; };
+			setup.borders = { of(0), of(1), of(2), of(3) };
 		}
 		else if (name == "view") {
 			std::stringstream names(value);
@@ -80,11 +108,17 @@ int main(int argc, char** argv) {
 		else if (name == "gpu") hardware = value == "1";
 		else return fail(L"分からない引数がある");
 	}
-	if (outputs.empty()) return fail(L"view に result、velocity、pressure、heat のどれかを書いてください");
+	if (outputs.empty()) return fail(L"view に result、velocity、pressure、heat、source のどれかを書いてください");
 
 	record.frames.assign(static_cast<size_t>(std::max(last, 0)) + 1, begin);
-	for (int i = 1; i <= last; i++)
-		for (const auto& [name, value] : tracks) value(record.frames[static_cast<size_t>(i)]) = std::lerp(value(begin), value(end), static_cast<double>(i) / last);
+	for (int i = 1; i <= last; i++) {
+		FrameParams& p = record.frames[static_cast<size_t>(i)];
+		const double t = static_cast<double>(i) / last;
+		for (const auto& [name, value] : tracks) p.*value = std::lerp(begin.*value, end.*value, t);
+		for (size_t k = 0; k < kMaxSources; k++)
+			for (const auto& [name, value] : source_tracks) p.sources[k].*value = std::lerp(begin.sources[k].*value, end.sources[k].*value, static_cast<float>(t));
+	}
+	record.link_motion();
 	record.shorten();
 	const auto shared = std::make_shared<const Record>(record);
 

@@ -133,6 +133,17 @@ EDIT_INFO g_info{};
 int g_state = EDIT_HANDLE::EDIT_STATE_EDIT;
 int g_redraws = 0;	// 描き直しを頼まれた数（カーソルが同じ位置に置き直された数）
 
+// 置かれたアンカー
+struct Anchor {
+	float x, y;
+	int flag;
+	std::vector<char> param;
+	void (*moved)(ANCHOR_SECTION*);
+};
+ANCHOR_HANDLE g_anchor{};
+std::map<int, Anchor> g_anchors;
+int g_lines = 0, g_focus = 0, g_written = -1;	 // 引かれた線の数、選んでいる区間、書かれた値の番号
+
 // 項目に付けた移動。区間の始まりのシーンのフレーム → 値。間はまっすぐ移る
 std::map<std::wstring, std::map<int, double>> g_moves;
 int g_track_reads = 0;	// 過去の値を読まれた数
@@ -175,6 +186,7 @@ void setup_edit() {
 	// 中間点は、どの項目でも同じ位置にある
 	e.get_object_section_num = [](OBJECT_HANDLE) { return g_moves.empty() ? 1 : static_cast<int>(g_moves.begin()->second.size()) - 1; };
 	e.get_object_section_frame = [](OBJECT_HANDLE, int section) { return g_moves.empty() ? kStart : std::next(g_moves.begin()->second.begin(), section)->first; };
+	e.get_focus_object_section = [] { return g_focus; };
 	e.find_effect = [](OBJECT_HANDLE, LPCWSTR name) -> EFFECT_HANDLE { return std::wcscmp(name, L"流体") == 0 ? &g_tables[0] : nullptr; };
 	e.get_effect_id = [](EFFECT_HANDLE) -> int64_t { return 11; };
 	g_info.layer = 2;
@@ -194,6 +206,12 @@ void setup_video() {
 	v.object = &g_object;
 	v.param = &g_param;
 	v.edit = &g_edit;
+	v.anchor = &g_anchor;
+	g_anchor.set_anchor_move_point = [](int index, float x, float y, float, int flag, void (*moved)(ANCHOR_SECTION*)) { g_anchors[index] = { x, y, flag, {}, moved }; };
+	g_anchor.set_anchor_move_point_param = [](int index, float x, float y, float, int flag, void* param, int size, void (*moved)(ANCHOR_SECTION*)) {
+		g_anchors[index] = { x, y, flag, { static_cast<char*>(param), static_cast<char*>(param) + size }, moved };
+	};
+	g_anchor.set_anchor_line = [](float, float, float, float, float, float, int) { g_lines++; };
 	v.set_image_data = [](const PIXEL_RGBA*, int w, int h) { g_images[L"object"] = create_image(w, h, Color{}); };
 	v.get_image_texture2d = [] { return image(L"object"); };
 	v.clear_image_resource = [](LPCWSTR name, PIXEL_RGBA c) {
@@ -223,6 +241,8 @@ std::vector<float> draw(int table, int scene_frame, void* userdata) {
 	g_param.sx = g_param.sy = g_param.sz = g_param.alpha = 1.0f;
 	g_video.userdata = userdata;
 	for (const auto& [name, points] : g_moves) item<FILTER_ITEM_TRACK>(0, name.c_str())->value = moved(points, scene_frame);
+	g_anchors.clear();
+	g_lines = 0;
 	check(g_tables[table]->func_proc_video(&g_video), "描けた");
 	return values(image(L"object"));
 }
@@ -275,6 +295,134 @@ void test_moves(void* fluid) {
 	const size_t lines = g_log.size();
 	g_clear_cache(&g_edit);
 	check(g_log.size() == lines + 1 && g_log.back().find("キャッシュを消した") != std::string::npos, "本体のキャッシュを破棄");
+}
+
+// アンカーをつまんで動かす。本体と同じように、項目の値を書き換える
+void drag(int index, float x, float y) {
+	const auto a = g_anchors.find(index);
+	check(a != g_anchors.end(), "アンカーがない：" + std::to_string(index));
+	if (a == g_anchors.end()) return;
+	ANCHOR_SECTION section{};
+	section.index = index;
+	section.x = x;
+	section.y = y;
+	section.origin_x = a->second.x;
+	section.origin_y = a->second.y;
+	section.param = a->second.param.data();
+	section.edit = &g_edit;
+	section.object = &g_object;
+	section.set_filter_item_track_value = [](void* target, int section_index, float value) {
+		auto* track = static_cast<FILTER_ITEM_TRACK*>(target);
+		g_written = section_index;
+		const auto move = g_moves.find(track->name);
+		if (move == g_moves.end()) track->value = value;
+		else std::next(move->second.begin(), section_index)->second = value;
+	};
+	a->second.moved(&section);
+}
+
+// 発生源4つ、アンカー、画面の端
+void test_sources(void* fluid) {
+	constexpr int kFrame = kStart + 5, kSteps = 60 + 5;
+	const auto track = [](const std::wstring& name) { return item<FILTER_ITEM_TRACK>(0, name.c_str()); };
+	const auto select = [](const std::wstring& name, int value) { item<FILTER_ITEM_SELECT>(0, name.c_str())->value = value; };
+	const auto close = [](double a, double b) { return std::abs(a - b) < 0.01; };
+	const auto smoke = [](const std::vector<float>& pixels, double x, double y) {	// 画面の真ん中からの位置の、不透明度
+		return pixels[(static_cast<size_t>(kHeight / 2 + y) * kWidth + static_cast<size_t>(kWidth / 2 + x)) * 4 + 3];
+	};
+	const auto fresh = [&](int frame) {
+		void* other = g_tables[0]->func_create(31);
+		auto pixels = draw(0, frame, other);
+		g_tables[0]->func_destroy(31, other);
+		return pixels;
+	};
+
+	const auto first = draw(0, kFrame, fluid);
+	check(g_anchors.size() == 2 && g_anchors[0].x == 0.0f && g_anchors[0].y == 50.0f && g_anchors[0].flag == 0 && g_lines > 8, "点の発生源のアンカー");
+	check(g_anchors[2].flag == ANCHOR_HANDLE::FLAG_SMALL_POINT && close(g_anchors[2].x, 0.0) && g_anchors[2].y < 0.0f, "向きのアンカーは、上向き");
+	drag(0, -60.0f, 20.0f);
+	check(track(L"発生源1::X")->value == -60.0 && track(L"発生源1::Y")->value == 20.0, "ドラッグで位置が変わる");
+	const auto dragged = draw(0, kFrame, fluid);
+	check(smoke(dragged, -60, 20) > 0.7f && smoke(dragged, 0, 50) == 0.0f && dragged != first && dragged == fresh(kFrame), "動かした所から煙が出る");
+	drag(2, 100.0f, 20.0f);
+	check(close(track(L"発生源1::向き")->value, 0.0), "ドラッグで向きが変わる");
+	track(L"発生源1::向き")->value = 350.0;
+	draw(0, kFrame, fluid);
+	drag(2, -60.0f + 50.0f, 20.0f + 50.0f);
+	check(close(track(L"発生源1::向き")->value, 405.0), "何回転もしていても、近いほうへ回る");
+	drag(0, 1e9f, 0.0f);
+	check(track(L"発生源1::X")->value == track(L"発生源1::X")->e, "項目の範囲を超えない");
+	track(L"発生源1::向き")->value = -90.0;
+
+	// 移動があるときは、選んでいる区間の値を書き換える
+	g_moves[L"発生源1::X"] = { { kStart, -80.0 }, { kStart + 40, 80.0 }, { kEnd, 0.0 } };
+	draw(0, kFrame, fluid);
+	check(close(g_anchors[0].x, -60.0), "アンカーは、今のフレームの位置");
+	g_focus = 1;
+	drag(0, 33.0f, 20.0f);
+	check(g_written == 1 && std::next(g_moves[L"発生源1::X"].begin())->second == 33.0, "選んでいる区間の値");
+	g_focus = 0;
+	g_moves.clear();
+	track(L"発生源1::X")->value = 0.0;
+	track(L"発生源1::Y")->value = 50.0;
+	check(draw(0, kFrame, fluid) == first, "戻せば元の絵");
+
+	// 使っていない項目を変えても、計算し直さない
+	int before = clear_cache();
+	draw(0, kFrame, fluid);
+	for (const wchar_t* name : { L"発生源1::終点X", L"発生源1::幅", L"発生源1::角度", L"発生源1::間隔", L"発生源1::燃料", L"発生源2::X", L"発生源2::煙" }) track(name)->value += 20.0;
+	select(L"発生源2::種類", 3);
+	select(L"発生源1::辺", 1);
+	check(draw(0, kFrame, fluid) == first && clear_cache() - before == kSteps, "使っていない項目では計算し直さない");
+
+	// 4つとも使う
+	select(L"発生源の数", 4);
+	select(L"発生源1::種類", 1);	// 線
+	select(L"発生源2::種類", 2);	// 円
+	select(L"発生源3::種類", 3);	// 四角
+	select(L"発生源4::種類", 4);	// 画面の辺（下）
+	const struct {
+		const wchar_t* name;
+		double value;
+	} places[] = { { L"発生源1::X", -140.0 }, { L"発生源1::Y", 0.0 }, { L"発生源1::終点X", -80.0 }, { L"発生源1::終点Y", -40.0 }, { L"発生源2::X", 0.0 }, { L"発生源2::Y", 0.0 }, { L"発生源2::大きさ", 60.0 },
+				   { L"発生源3::X", 100.0 }, { L"発生源3::Y", 0.0 }, { L"発生源3::幅", 60.0 }, { L"発生源3::高さ", 30.0 }, { L"発生源3::角度", 90.0 }, { L"発生源2::煙", 100.0 } };
+	for (const auto& p : places) track(p.name)->value = p.value;
+	for (int k = 1; k <= 4; k++) track(L"発生源" + std::to_wstring(k) + L"::ムラ")->value = 0.0;
+	item<FILTER_ITEM_COLOR>(0, L"発生源3::色")->value.code = 0x0000ff;
+	const auto four = draw(0, kFrame, fluid);
+	check(g_anchors.size() == 3 + 2 + 3 + 1, "4つの発生源のアンカーの数：" + std::to_string(g_anchors.size()));
+	check(g_anchors[1].x == -80.0f && g_anchors[1].y == -40.0f && close(g_anchors[8 + 3].y, 30.0), "線の終点と、四角の角度のアンカー");
+	check(smoke(four, -110, -20) > 0.7f && smoke(four, 29, 0) > 0.7f && smoke(four, 100, 20) > 0.7f && smoke(four, 0, 89) > 0.7f, "4つとも煙が出る");
+	const size_t box = (static_cast<size_t>(kHeight / 2) * kWidth + kWidth / 2 + 100) * 4;
+	check(four[box] < four[box + 2] - 0.1f, "3つ目の色");  // ほかの発生源の白い煙も、少し混ざる
+	check(four == fresh(kFrame), "4つでも、途中から描いて同じ絵");
+	drag(1, -70.0f, 10.0f);
+	drag(8 + 3, 100.0f - 50.0f, 0.0f);
+	check(track(L"発生源1::終点X")->value == -70.0 && track(L"発生源1::終点Y")->value == 10.0 && close(track(L"発生源3::角度")->value, 180.0), "線の終点と、四角の角度のドラッグ");
+	select(L"表示", 5);
+	const auto shapes = draw(0, kFrame, fluid);
+	select(L"表示", 0);
+	check(shapes[3] == 1.0f && shapes[box + 2] > 0.9f && shapes[box] < 0.3f, "発生源の表示");
+
+	// 画面の端
+	const auto open = draw(0, kFrame + 20, fluid);
+	for (const wchar_t* side : { L"画面の端::左", L"画面の端::上", L"画面の端::右", L"画面の端::下" }) select(side, 1);
+	const auto walls = draw(0, kFrame + 20, fluid);
+	for (const wchar_t* side : { L"画面の端::左", L"画面の端::上", L"画面の端::右", L"画面の端::下" }) select(side, 2);
+	const auto loops = draw(0, kFrame + 20, fluid);
+	check(open != walls && walls != loops && open != loops && loops == fresh(kFrame + 20), "画面の端の選び方");
+	for (const wchar_t* side : { L"画面の端::左", L"画面の端::上", L"画面の端::右", L"画面の端::下" }) select(side, 0);
+
+	// 「レイヤー」は、まだ何も出さない
+	select(L"発生源の数", 1);
+	select(L"発生源1::種類", 5);
+	const auto none = draw(0, kFrame, fluid);
+	check(g_anchors.empty() && std::all_of(none.begin(), none.end(), [](float v) { return v == 0.0f; }), "「レイヤー」は、まだ何も出さない");
+	select(L"発生源1::種類", 0);
+	track(L"発生源1::X")->value = 0.0;
+	track(L"発生源1::Y")->value = 50.0;
+	track(L"発生源1::ムラ")->value = 30.0;
+	check(draw(0, kFrame, fluid) == first, "元の設定に戻せば、元の絵");
 }
 
 // メインスレッドの仕事を回して、描き直しを頼まれるのを待つ。ms を過ぎても来なければ false
@@ -430,9 +578,18 @@ bool run(const wchar_t* path) {
 	ID3D11Texture2D* const before = image(L"object");
 	check(draw(1, kStart, nullptr) == last && image(L"object") == before, "流体化は素通し");
 
+	g_state = EDIT_HANDLE::EDIT_STATE_SAVE;	 // 設定を続けて変えると短く待つので、書き出しにして、いつも最後まで計算させる
+	test_sources(fluid);
 	test_moves(fluid);
+	g_state = EDIT_HANDLE::EDIT_STATE_EDIT;
 	test_wait(fluid);
-	check(logged({ "計算の時間", "320x180", "分割 1" }), "計算の時間のログ");
+	// 時間の結果は、遅れて届いたり、測れなかったりするので、出るまで計算し直す
+	const auto timed = [] { return logged({ "計算の時間", "320x180", "分割 2" }); };
+	for (int i = 0; i < 40 && !timed(); i++) {
+		clear_cache();
+		for (int frame = kStart; frame <= kStart + 60; frame += 5) draw(0, frame, fluid);
+	}
+	check(timed(), "計算の時間のログ");
 
 	auto* const button = item<FILTER_ITEM_BUTTON>(0, L"品質::キャッシュを消す");
 	button->callback2(&g_edit, nullptr, L"流体化", button->name);

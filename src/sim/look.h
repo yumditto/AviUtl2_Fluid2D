@@ -5,7 +5,7 @@
 
 namespace f2d::sim {
 
-enum class View { Velocity = 0, Pressure = 1, Heat = 2, Result = 3 };	// 2まで：view_cs.hlsl の kind
+enum class View { Velocity = 0, Pressure = 1, Heat = 2, Source = 3, Result = 4 };	 // 3まで：view_cs.hlsl の kind
 
 class Look {
 public:

@@ -17,7 +17,7 @@ constexpr int kFirst = std::numeric_limits<int>::min();	 // 始まる前も入�
 
 // 設定の記録を受け取り、変わったフレームから後ろの状態を捨てる
 bool Simulation::accept(Device& device, std::shared_ptr<const Record> record, std::wstring& error) {
-	const Grid grid = make_grid(record->setup.width, record->setup.height, record->setup.cell, record->setup.texel);
+	const Grid grid = make_grid(record->setup);
 	if (generation_ != device.generation() || grid != solver_->grid()) {
 		generation_ = 0;  // 途中で失敗したら、次も作り直す
 		states_.clear();
@@ -87,7 +87,7 @@ bool Simulation::advance(Device& device, std::shared_ptr<const Record> record, i
 	if (!start_from(device, target, at, error)) return false;
 	for (const int from = at; at < target && (at == from || !late());) {
 		FluidState next;
-		if (!take_vram(device, target, at, next, error) || !solver_->use(device, record_->setup, record_->at(at + 1), error)) return false;
+		if (!take_vram(device, target, at, next, error) || !solver_->use(device, record_->setup, record_->at(at + 1), at + 1, error)) return false;
 		clock_.begin(device);
 		solver_->step_frame(device, states_.vram().at(at), next);
 		clock_.end(device);
@@ -101,7 +101,7 @@ bool Simulation::advance(Device& device, std::shared_ptr<const Record> record, i
 	}
 	frame_ = at;
 	target_ = target;
-	return solver_->use(device, record_->setup, record_->at(at), error);	 // 確認表示の圧力も、このフレームの値で計算する
+	return solver_->use(device, record_->setup, record_->at(at), at, error);	 // 確認表示の圧力も、このフレームの値で計算する
 }
 
 } // namespace f2d::sim

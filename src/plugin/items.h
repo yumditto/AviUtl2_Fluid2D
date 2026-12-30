@@ -2,11 +2,11 @@
 #pragma once
 #include <vector>
 
+#include "core/params.h"
 #include "sdk.h"
 
 namespace f2d::ui {
 
-constexpr int kMaxSources = 4;
 constexpr int kMaxForces = 4;
 constexpr int kMaxObstacles = 4;
 constexpr int kGradientColors = 8;

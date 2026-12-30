@@ -25,15 +25,15 @@ constexpr double kBuoyancy = 2500.0;
 // fluid.hlsli の Step と同じ並び
 struct StepConstants {
 	int32_t cells[2];
-	float cell, dt;
+	float cell[2];
 	float origin[2];
-	float buoyancy, heat_keep;
-	float source[2];
-	float source_radius, source_blur;
-	float source_heat, source_smoke;
-	float smoke_keep, texel;
+	float texel[2];
+	Border low[2], high[2];
+	float slope[2];
+	float size, dt;
+	float buoyancy, heat_keep, smoke_keep, unused;
 };
-static_assert(sizeof(StepConstants) == 64);
+static_assert(sizeof(StepConstants) == 80);
 
 UINT groups_x(const Device::Texture& t) { return groups_of(t.width); }
 UINT groups_y(const Device::Texture& t) { return groups_of(t.height); }
@@ -105,78 +105,89 @@ bool Solver::prepare(Device& device, const Grid& grid, std::wstring& error) {
 		   device.create_compute(g_advect_smoke_cs, sizeof(g_advect_smoke_cs), advect_smoke_, error);
 }
 
-bool Solver::use(Device& device, const SimSetup& setup, const FrameParams& p, std::wstring& error) {
-	if (used_ && used_->first == setup && used_->second == p) return true;
+bool Solver::use(Device& device, const SimSetup& setup, const FrameParams& p, int frame, std::wstring& error) {
+	Used asked{ setup, p, frame };
+	if (used_ == asked) return true;
 	used_.reset();
-	stepping_ = make_stepping(setup);
+	stepping_ = make_stepping(setup, p);
+	const auto f = [](double v) { return static_cast<float>(v); };
+	const Borders& b = grid_.borders;
 	StepConstants c{};
 	c.cells[0] = grid_.nx;
 	c.cells[1] = grid_.ny;
-	c.cell = static_cast<float>(grid_.cell);
-	c.dt = static_cast<float>(stepping_.dt);
-	c.origin[0] = static_cast<float>(grid_.left);
-	c.origin[1] = static_cast<float>(grid_.top);
-	c.buoyancy = static_cast<float>(p.buoyancy * kBuoyancy);
-	c.heat_keep = 1.0f;
-	c.source[0] = static_cast<float>(setup.width * 0.5 + p.source.x);
-	c.source[1] = static_cast<float>(setup.height * 0.5 + p.source.y);
-	c.source_radius = static_cast<float>(p.source.size * 0.5);
-	c.source_blur = static_cast<float>(p.source.blur);
-	c.source_heat = static_cast<float>(p.source.heat);
-	c.source_smoke = static_cast<float>(p.source.smoke);
-	c.smoke_keep = 1.0f;
-	c.texel = static_cast<float>(grid_.texel);
+	c.cell[0] = f(grid_.cell_x);
+	c.cell[1] = f(grid_.cell_y);
+	c.origin[0] = f(grid_.left);
+	c.origin[1] = f(grid_.top);
+	c.texel[0] = f(grid_.texel_x);
+	c.texel[1] = f(grid_.texel_y);
+	c.low[0] = b.left;
+	c.low[1] = b.top;
+	c.high[0] = b.right;
+	c.high[1] = b.bottom;
+	c.slope[0] = f(grid_.cell / grid_.cell_x);
+	c.slope[1] = f(grid_.cell / grid_.cell_y);
+	c.size = f(grid_.cell);
+	c.dt = f(stepping_.dt);
+	c.buoyancy = f(p.buoyancy * kBuoyancy);
+	c.heat_keep = c.smoke_keep = 1.0f;
 	if (!device.create_constants(&c, sizeof(c), step_constants_, error)) return false;
-	c.heat_keep = static_cast<float>(keep_ratio(p.cooling, stepping_.frame_time));
-	c.smoke_keep = static_cast<float>(keep_ratio(p.fade, stepping_.frame_time));
+	c.heat_keep = f(keep_ratio(p.cooling, stepping_.frame_time));
+	c.smoke_keep = f(keep_ratio(p.fade, stepping_.frame_time));
 	if (!device.create_constants(&c, sizeof(c), last_constants_, error)) return false;
-	used_.emplace(setup, p);
+	sources_.resize(static_cast<size_t>(stepping_.substeps));
+	for (int i = 0; i < stepping_.substeps; i++) {
+		const Emitters emitters = make_emitters(setup, grid_, p, frame, i);
+		if (!device.create_constants(emitters.data(), sizeof(emitters), sources_[static_cast<size_t>(i)], error)) return false;
+	}
+	used_ = std::move(asked);
 	return true;
 }
 
-// 発生源の熱と、上がる力を足す：state → heat_[0]、velocity_[0]
-void Solver::add_forces(Device& device, const FluidState& state) {
+// 発生源の熱と、上がる力・勢いを足す：state → heat_[0]、velocity_[0]
+void Solver::add_forces(Device& device, const FluidState& state, ID3D11Buffer* sources) {
 	ID3D11Buffer* const c = step_constants_.Get();
-	run(device, { emit_.Get(), { c }, { state.heat.srv.Get() }, heat_[0].uav.Get(), groups_x(heat_[0]), groups_y(heat_[0]) });
-	run(device, { force_.Get(), { c }, { state.velocity.srv.Get(), heat_[0].srv.Get() }, velocity_[0].uav.Get(), groups_x(velocity_[0]), groups_y(velocity_[0]) });
+	run(device, { emit_.Get(), { c, sources }, { state.heat.srv.Get() }, heat_[0].uav.Get(), groups_x(heat_[0]), groups_y(heat_[0]) });
+	run(device, { force_.Get(), { c, sources }, { state.velocity.srv.Get(), heat_[0].srv.Get() }, velocity_[0].uav.Get(), groups_x(velocity_[0]), groups_y(velocity_[0]) });
 }
 
-void Solver::solve_pressure(Device& device) {
+void Solver::solve_pressure(Device& device, ID3D11Buffer* sources) {
 	const auto& right = multigrid_.right();
-	run(device, { divergence_.Get(), { step_constants_.Get() }, { velocity_[0].srv.Get() }, right.uav.Get(), groups_x(right), groups_y(right) });
+	run(device, { divergence_.Get(), { step_constants_.Get(), sources }, { velocity_[0].srv.Get() }, right.uav.Get(), groups_x(right), groups_y(right) });
 	multigrid_.solve(device);
 }
 
 const Device::Texture& Solver::next_pressure(Device& device, const FluidState& state) {
-	add_forces(device, state);
-	solve_pressure(device);
+	add_forces(device, state, sources());
+	solve_pressure(device, sources());
 	return multigrid_.pressure();
 }
 
 const Device::Texture& Solver::forced(Device& device, const FluidState& state) {
-	add_forces(device, state);
+	add_forces(device, state, sources());
 	return velocity_[0];
 }
 
 void Solver::step_frame(Device& device, const FluidState& from, const FluidState& to) {
-	const auto pass = [&](const ComPtr<ID3D11ComputeShader>& shader, ID3D11Buffer* constants, const Device::Texture& out, const auto&... in) {
-		run(device, { shader.Get(), { constants }, { in.srv.Get()... }, out.uav.Get(), groups_x(out), groups_y(out) });
-	};
 	const auto& [forced, flow] = velocity_;	 // flow：わき出しのない流れ
 	const auto& [heat, heat_moved] = heat_;
 	const auto& velocity_moved = forced;	 // 力を足した流速は、圧力を引いたら要らない
 	const Device::Texture* smoke = &from.smoke;
 	for (int left = stepping_.substeps; left > 0; left--) {	 // 残りの回数
 		ID3D11Buffer* const c = left == 1 ? last_constants_.Get() : step_constants_.Get();
-		add_forces(device, left == stepping_.substeps ? from : to);
-		solve_pressure(device);
-		pass(project_, c, flow, forced, multigrid_.pressure());
-		pass(advect_velocity_, c, velocity_moved, flow);
-		pass(correct_velocity_, c, to.velocity, flow, velocity_moved);
-		pass(advect_heat_, c, heat_moved, flow, heat);
-		pass(correct_heat_, c, to.heat, flow, heat, heat_moved);
+		ID3D11Buffer* const s = sources_[static_cast<size_t>(stepping_.substeps - left)].Get();
+		const auto pass = [&](const ComPtr<ID3D11ComputeShader>& shader, const Device::Texture& out, const auto&... in) {
+			run(device, { shader.Get(), { c, s }, { in.srv.Get()... }, out.uav.Get(), groups_x(out), groups_y(out) });
+		};
+		add_forces(device, left == stepping_.substeps ? from : to, s);
+		solve_pressure(device, s);
+		pass(project_, flow, forced, multigrid_.pressure());
+		pass(advect_velocity_, velocity_moved, flow);
+		pass(correct_velocity_, to.velocity, flow, velocity_moved);
+		pass(advect_heat_, heat_moved, flow, heat);
+		pass(correct_heat_, to.heat, flow, heat, heat_moved);
 		const Device::Texture& smoke_moved = left % 2 == 1 ? to.smoke : smoke_;	 // 交互に書き、最後を to にする
-		pass(advect_smoke_, c, smoke_moved, flow, *smoke);
+		pass(advect_smoke_, smoke_moved, flow, *smoke);
 		smoke = &smoke_moved;
 	}
 }

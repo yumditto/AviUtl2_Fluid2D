@@ -35,6 +35,7 @@ configure_file(src/plugin/version.h.in ${F2D_GENERATED}/f2d_version.h @ONLY)
 # core：OSにもGPUにも依存しない部分
 add_library(f2dcore STATIC
 	src/core/alias.cpp
+	src/core/emission.cpp
 	src/core/grid.cpp
 	src/core/half.cpp
 	src/core/record.cpp
@@ -124,6 +125,7 @@ endif()
 # プラグイン（.aux2 = DLL）
 if(F2D_BUILD_PLUGIN)
 	add_library(f2dplugin SHARED
+		src/plugin/anchors.cpp
 		src/plugin/buttons.cpp
 		src/plugin/fluid_object.cpp
 		src/plugin/fluidize.cpp

@@ -15,11 +15,11 @@ float corrected(uint axis, int2 c, float2 p) {
 
 [numthreads(8, 8, 1)]
 void csmain(uint3 id : SV_DispatchThreadID) {
-	const int2 c = int2(id.xy);
-	if (any(c > cells)) return;
+	if (any(int2(id.xy) > cells)) return;
+	const int2 c = face(int2(id.xy));
 	const float2 p = float2(c);
 	float2 v = 0.0;
 	if (c.y < cells.y) v.x = corrected(0, c, p + float2(0.0, 0.5));
 	if (c.x < cells.x) v.y = corrected(1, c, p + float2(0.5, 0.0));
-	result[c] = clamp(finite(v), -kMaxSpeed, kMaxSpeed);
+	result[id.xy] = stop_at_walls(c, clamp(finite(v), -kMaxSpeed, kMaxSpeed));
 }

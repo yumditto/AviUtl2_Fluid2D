@@ -1,23 +1,28 @@
 // 計算する範囲の升目を決める
 #pragma once
+#include "core/params.h"
 
 namespace f2d {
 
-// 画面のまわりに余分な升目を付け、半分にし続けられる大きさにする（マルチグリッドのため）
+// 縦横それぞれ、流れ出る端の外には余分な升目を付け、半分にし続けられる数にする（マルチグリッドのため）
+// 両側とも閉じている（壁か、反対側へつながる）ときは、範囲を画面にぴったり合わせ、升目の大きさをわずかに縮める
 struct Grid {
 	static constexpr int kCoarsest = 32;  // いちばん粗い段の、縦横の上限
-	static constexpr int kMargin = 8;	  // 画面の外に、最低でもこれだけ付ける
+	static constexpr int kMargin = 8;	  // 流れ出る端の外に、最低でもこれだけ付ける
 
 	int nx = 0, ny = 0;		 // 升目の数
 	int levels = 0;			 // マルチグリッドの段数（いちばん細かい段も入れる）
-	int left = 0, top = 0;	 // 画面の左上が、左上から何番目の升目か
-	double cell = 0.0;		 // 升目1つの大きさ（px）
-	int smoke_x = 0, smoke_y = 0;  // 煙の画像の大きさ（升目と同じ範囲）
-	double texel = 0.0;		 // 煙の画像の1画素の大きさ（px）
+	double cell = 0.0;		 // 升目の大きさの、頼まれた値（px）
+	double cell_x = 0.0, cell_y = 0.0;	// 本当の大きさ（px）
+	double left = 0.0, top = 0.0;		// 画面の左上が、左上から何番目の升目か
+	int smoke_x = 0, smoke_y = 0;		// 煙の画像の大きさ（升目と同じ範囲）
+	double texel_x = 0.0, texel_y = 0.0;  // 煙の画像の1画素の大きさ（px）
+	Borders borders;
 
 	bool operator==(const Grid&) const = default;
 };
 // cell と texel は 0.5〜4 の、2倍ずつの値
-Grid make_grid(int width, int height, double cell, double texel);
+Grid make_grid(int width, int height, double cell, double texel, const Borders& borders = {});
+inline Grid make_grid(const SimSetup& s) { return make_grid(s.width, s.height, s.cell, s.texel, s.borders); }
 
 } // namespace f2d

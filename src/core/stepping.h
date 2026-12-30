@@ -1,4 +1,4 @@
-// 時間の刻み。重さでは変えず、フレームレートと設定だけで決める
+// 時間の刻み。重さでは変えず、フレームレートと設定と発生源の動きだけで決める
 #pragma once
 #include "core/params.h"
 
@@ -11,6 +11,8 @@ struct Stepping {
 	int preroll = 0;		 // 始まる前に計算するフレームの数
 };
 Stepping make_stepping(const SimSetup& setup);
+// このフレームの刻み。自動のとき、発生源が速く動くフレームだけ細かくする
+Stepping make_stepping(const SimSetup& setup, const FrameParams& frame);
 
 // seconds 秒で100分の1になるとき、time 秒後に残る割合。seconds が0なら減らない
 double keep_ratio(double seconds, double time);

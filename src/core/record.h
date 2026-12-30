@@ -14,6 +14,8 @@ struct Record {
 
 	// 始まる前（マイナス）は、始まりの値
 	const FrameParams& at(int frame) const;
+	// 発生源の、前のフレームからの動きを入れる。全部のフレームの位置を入れてから、shorten の前に呼ぶ
+	void link_motion();
 	// 後ろの同じ値を省く
 	void shorten();
 };
