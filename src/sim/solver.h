@@ -1,5 +1,6 @@
 // 流れを1フレーム進める（docs/01_構成案.md の2章）
 #pragma once
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -52,6 +53,8 @@ public:
 	const Grid& grid() const { return grid_; }
 	// 絵や確認表示を描くときに要る、フレームの終わりの発生源と障害物を入れる
 	void add_things(Dispatch& pass) const { add_things(pass, steps_.back()); }
+	// use で決めた値（発生源と障害物の位置など）から作る、短い値。同じ値なら同じになる
+	uint64_t values() const { return values_; }
 	// k 番目の発生源は、絵の色を使うか
 	bool has_color(size_t k) const { return used_ && used_->params.sources[k].kind == SourceKind::Layer && used_->params.sources[k].channel == Channel::Color; }
 
@@ -82,6 +85,7 @@ private:
 		bool operator==(const Used&) const = default;
 	};
 	std::optional<Used> used_;	// 今の定数を作った値
+	uint64_t values_ = 0;
 	Multigrid multigrid_;
 	Device::Texture velocity_[2], heat_[2], smoke_, tint_;	// 計算の途中
 	Device::Texture spread_;  // 障害物の中まで広げた流れ（障害物があるときだけ）

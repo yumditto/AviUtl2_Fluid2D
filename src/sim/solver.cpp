@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <string>
 #include <utility>
 #include <vector>
 
+#include "core/alias.h"
 #include "shaders/advect_heat_cs.h"
 #include "shaders/advect_heat_solid_cs.h"
 #include "shaders/advect_smoke_cs.h"
@@ -141,6 +143,11 @@ bool Solver::use(Device& device, const SimSetup& setup, const FrameParams& p, in
 	used_.reset();
 	stepping_ = make_stepping(setup, p);
 	const auto f = [](double v) { return static_cast<float>(v); };
+	std::string bytes;	// 作った定数の全部
+	const auto constants = [&](const auto& data, ComPtr<ID3D11Buffer>& out) {
+		bytes.append(reinterpret_cast<const char*>(&data), sizeof(data));
+		return device.create_constants(&data, sizeof(data), out, error);
+	};
 	const Borders& b = grid_.borders;
 	StepConstants c{};
 	c.cells[0] = grid_.nx;
@@ -161,10 +168,10 @@ bool Solver::use(Device& device, const SimSetup& setup, const FrameParams& p, in
 	c.dt = f(stepping_.dt);
 	c.buoyancy = f(p.buoyancy * kBuoyancy);
 	c.heat_keep = c.smoke_keep = 1.0f;
-	if (!device.create_constants(&c, sizeof(c), step_constants_, error)) return false;
+	if (!constants(c, step_constants_)) return false;
 	c.heat_keep = f(keep_ratio(p.cooling, stepping_.frame_time));
 	c.smoke_keep = f(keep_ratio(p.fade, stepping_.frame_time));
-	if (!device.create_constants(&c, sizeof(c), last_constants_, error)) return false;
+	if (!constants(c, last_constants_)) return false;
 	LayerSizes layers;
 	for (size_t k = 0; k < kMaxSources; k++) {
 		if (!found[k]) continue;
@@ -184,10 +191,11 @@ bool Solver::use(Device& device, const SimSetup& setup, const FrameParams& p, in
 	for (int i = 0; i < stepping_.substeps; i++) {
 		Step& step = steps_[static_cast<size_t>(i)];
 		const Emitters emitters = make_emitters(setup, grid_, p, frame, i, layers);
-		if (!device.create_constants(emitters.data(), sizeof(emitters), step.source_constants, error)) return false;
+		if (!constants(emitters, step.source_constants)) return false;
 		step.solids = make_solids(setup, grid_, p, i, shapes);
-		if (grid_.solid && !device.create_constants(step.solids.data(), sizeof(step.solids), step.solid_constants, error)) return false;
+		if (grid_.solid && !constants(step.solids, step.solid_constants)) return false;
 	}
+	values_ = hash_text(bytes);
 	used_ = std::move(asked);
 	return true;
 }

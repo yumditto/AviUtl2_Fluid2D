@@ -341,11 +341,22 @@ void test_fingerprint(ID3D11Device* d3d) {
 	f.add(device, 1, copy);
 	f.collect(device, true);
 	CHECK(f.report().compared == 4 && f.report().different == 2);
+	// 初めに違ったフレームだけを、どこの何が違ったかと一緒に受け取る（2 は、1 が合っていたので入る）
+	const auto found = f.take_differences();
+	CHECK(found.size() == 2 && f.take_differences().empty());
+	if (found.size() == 2) {
+		const auto& d = found[1];
+		CHECK(found[0].frame == 2 && found[0].before == 2 && found[0].now == 5);
+		CHECK(d.frame == 1 && d.places[Fingerprint::kSmoke] == 1 && d.places[Fingerprint::kVelocity] == 0 && d.places[Fingerprint::kHeat] == 0 && d.x == 0 && d.y == 0 && !d.values);
+	}
+	f.add(device, 2, copy);	 // 前のフレームから違うので、数えるだけ
+	f.collect(device, true);
+	CHECK(f.report().different == 3 && f.take_differences().empty());
 	// 設定が変わったら、前の結果とは比べない
 	f.drop_from(1);
 	add(1, 5);
 	f.collect(device, true);
-	CHECK(f.report().compared == 4);
+	CHECK(f.report().compared == 5);
 }
 
 // 待つ時間を過ぎたら途中で止め、続きから進む。着いた絵は、一度に計算したときと同じ

@@ -383,9 +383,14 @@ bool Layers::next_shift(int number, Body& body) {
 
 // 作り直した絵が、本物（今のフレームの絵）と同じかを確かめる
 void Layers::verify(FILTER_PROC_VIDEO& video, int number, Body& body, ID3D11Texture2D* real, const Use& use) {
+	const auto kept = [&] {
+		const std::lock_guard lock(gpu().mutex);
+		return pictures.has(body.picture(now_.frame, use));
+	};
 	body.checked = now_.frame;
 	do {
-		if (!make(video, body, now_.frame, use)) return use_record(number, body, "過去の絵を作り直せない");
+		// もうある絵は、作り直さない。作るたびに色の丸めが少し違うことがあり、取り替えると、前の絵で計算した結果と混ざる
+		if (!kept() && !make(video, body, now_.frame, use)) return use_record(number, body, "過去の絵を作り直せない");
 		const std::lock_guard lock(gpu().mutex);
 		const sim::StateScope scope(gpu().device);
 		const uint64_t id = body.picture(now_.frame, use);
@@ -457,7 +462,8 @@ void Layers::collect() {
 				const auto r = std::find_if(b.recorded.begin(), b.recorded.end(), [&](const auto& v) { return b.picture(v.first, use) == answer.id; });
 				constexpr int kMost = 100;	// 描くたびに変わる絵もあるので、何度も取り替えない
 				if (r == b.recorded.end() || b.replaced >= kMost) continue;
-				if (++b.replaced == kMost) log::warn(L"レイヤー%d は、描くたびに絵が変わるので、結果が毎回変わることがあります", use.layer + 1);
+				if (++b.replaced == 1) log::info(L"レイヤー%d：%d フレーム目の絵が、前に記録した物と違ったので、取り替える", use.layer + 1, r->first);
+				if (b.replaced == kMost) log::warn(L"レイヤー%d は、描くたびに絵が変わるので、結果が毎回変わることがあります", use.layer + 1);
 				b.recorded.erase(r);
 				revision_++;
 			}

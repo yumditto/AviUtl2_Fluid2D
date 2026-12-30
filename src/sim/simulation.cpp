@@ -103,7 +103,7 @@ bool Simulation::advance(Device& device, std::shared_ptr<const Record> record, i
 		clock_.begin(device);
 		solver_->step_frame(device, states_.vram().at(at), next);
 		clock_.end(device);
-		fingerprint_.add(device, at + 1, next);	 // 流れの計算ではないので、時間に入れない
+		fingerprint_.add(device, at + 1, next, solver_.get());	 // 流れの計算ではないので、時間に入れない
 		states_.put_vram(++at, std::move(next));
 		keep_in_memory(device, at);
 		pacer_.submit(device);

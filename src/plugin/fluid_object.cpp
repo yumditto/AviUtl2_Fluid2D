@@ -65,6 +65,7 @@ struct Instance {
 	TimeLog times;
 	bool failed = false, lacked = false;  // 同じことを毎フレームログに出さない
 	bool drawing = false;
+	int reported = 0;  // ログに出した、計算し直して違った所の数
 };
 
 // 今ある「流体」。エフェクトのID → データ。gpu().mutex を持って使う
@@ -87,6 +88,17 @@ void clear(Instance& inst) {
 	const std::wstring kept = pictures.count() ? L"。別のレイヤーの絵 " + std::to_wstring(pictures.count()) + L" 枚 " + std::to_wstring(std::lround(pictures.bytes() / 1e6)) + L" MB は残した" : L"";
 	log::info(L"キャッシュを消した：VRAM %d フレーム分 %.0f MB、メモリ %d フレーム分 %.0f MB。計算した数 %lld、そのうち前の結果と比べた数 %lld、違った数 %ls%ls", static_cast<int>(vram),
 			  static_cast<double>(vram) * mb, static_cast<int>(memory), static_cast<double>(memory) * mb, simulation.computed(), same.compared, different.c_str(), kept.c_str());
+}
+
+// 計算し直した結果が前と違ったとき、どこの何が違ったかをログに出す（docs/05 #32）
+void report_differences(Instance& inst) {
+	using F = sim::Fingerprint;
+	for (const auto& d : inst.preview.simulation.fingerprint().take_differences()) {
+		constexpr int kMost = 20;
+		if (inst.reported++ >= kMost) continue;
+		log::warn(L"計算し直した結果が、前と違った：%d フレーム目（%lld 番目と %lld 番目の計算）。違う場所は、流速 %d・熱 %d・煙 %d（画面を64に分けた数。左から %d、上から %d）。使った物は、値が%ls、障害物の升目 %d・障害物の絵 %d・発生源の絵 %d",
+				  d.frame, d.before, d.now, d.places[F::kVelocity], d.places[F::kHeat], d.places[F::kSmoke], d.x + 1, d.y + 1, d.values ? L"違う" : L"同じ", d.places[F::kOpen], d.places[F::kShapes], d.places[F::kPictures]);
+	}
 }
 
 sim::CacheLimits read_limits() {
@@ -197,6 +209,7 @@ bool paint(FILTER_PROC_VIDEO& video, Instance& inst, bool saving, std::wstring& 
 	const sim::StateScope scope(device);
 	auto& simulation = fluid.simulation;
 	for (const double ms : simulation.take_times()) inst.times.add(ms, request.record->setup, simulation.solver().grid());
+	report_differences(inst);
 	if (!inst.look.draw(device, simulation.solver(), simulation.state(), read_view(), read_look(), target, error)) return false;
 	if (ui.view->value == ui::kViewCache) overlay::draw_cache(device, target, read_cache(simulation, count, object.frame));
 	if (job.running && !job.asked) {

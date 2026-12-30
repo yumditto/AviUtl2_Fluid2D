@@ -195,6 +195,7 @@ bool g_wrong_remake = false;  // exec_effect が、本物と違う絵を作る
 double g_video_offset = 0.0;  // 本物の動画の、コマの丸め方（切り捨てる前に足す、コマの数）
 float g_video_shade = 0.0f;	  // 本物の動画と、キャッシュから読んだ動画の、色の丸めの違い
 float g_shape_shade = 0.0f;	  // 本物の図形と、exec_effect で作った図形の、色の丸めの違い
+float g_remake_shade = 0.0f;  // exec_effect で作るたびの、色の丸めの違い
 constexpr int kVideoRate = 30, kVideoFrames = 90;
 
 FakeObject* fake(OBJECT_HANDLE object) {
@@ -328,7 +329,7 @@ void setup_layers() {
 			for (int i = 0; i < count; i++)
 				if (narrow(params[i].name) == key) return std::atof(params[i].value) * (g_wrong_remake ? 0.0 : 1.0);
 			return 0.0;
-		});
+		}, g_executed % 2 ? g_remake_shade : 0.0f);
 		return true;
 	};
 	v.set_image_resource_data = [](LPCWSTR resource, const void* buffer, int, int, int, INPUT_PIXEL_FORMAT) {
@@ -904,8 +905,18 @@ void test_copied(void* fluid) {
 	}
 	clear_cache();
 	memory->value = usual;
-	track(L"始まる前")->value = before_preroll;
 	g_shape_shade = 0.0f;
+
+	// 先に作り直しておいた絵を、あとで本物と見比べるとき
+	g_objects = { { 33, kLayer, kStart, kStart + 60, { changing, kOutput }, [](int) { return place(0.0f, 0.0f); } } };
+	g_objects.front().effects.front().moves["サイズ"] = { { kStart, 10.0 }, { kStart + 60, 48.0 } };
+	g_remake_shade = 0.003f;
+	finish(kStart + 30, fluid);
+	g_clear_cache(&g_edit);
+	for (int frame = kStart + 5; frame <= kStart + 30; frame++) finish(frame, fluid);
+	clear_cache();
+	g_remake_shade = 0.0f;
+	track(L"始まる前")->value = before_preroll;
 	item<FILTER_ITEM_SELECT>(0, L"障害物::数")->value = 0;
 	g_objects.clear();
 }
