@@ -513,6 +513,30 @@ void test_extreme(ID3D11Device* d3d) {
 	}
 }
 
+// 長く続けても、画面全体の流れが速くなり続けない（速くなると、煙が1回ごとに離れて玉に見える）
+void test_long(ID3D11Device* d3d) {
+	Device device;
+	std::wstring error;
+	CHECK(device.attach(d3d, error));
+	const StateScope scope(device);
+	Record params = small_record();
+	params.setup.cell = params.setup.texel = 4.0;
+	params.setup.rate = 30;
+	Simulation s;
+	for (int second = 4; second <= 24; second += 4) {
+		CHECK(ok(s.advance(device, params, second * 30, error), error));
+		const Pixels v = read(device, s.state().velocity);
+		double x = 0.0, y = 0.0;
+		for (size_t i = 0; i < v.values.size(); i += 2) {
+			x += v.values[i];
+			y += v.values[i + 1];
+		}
+		const double count = static_cast<double>(v.values.size() / 2);
+		std::printf("%2d秒後の流速の平均：横 %.0f、縦 %.0f px/秒\n", second, x / count, y / count);
+		CHECK(std::hypot(x / count, y / count) < 150.0);
+	}
+}
+
 // 煙が消える時間、煙の画像の大きさ
 void test_smoke(ID3D11Device* d3d) {
 	Device device;
@@ -645,7 +669,7 @@ int main(int argc, char** argv) {
 		void (*run)(ID3D11Device*);
 	} tests[] = { { "pressure", test_pressure }, { "plume", test_plume }, { "order", test_order },
 				  { "cache", test_cache },		 { "change", test_change },		{ "fingerprint", test_fingerprint }, { "wait", test_wait }, { "pool", test_pool }, { "shortage", test_shortage },
-				  { "extreme", test_extreme },	 { "smoke", test_smoke }, { "look", test_look },   { "device", test_device } };
+				  { "extreme", test_extreme }, { "long", test_long },	 { "smoke", test_smoke }, { "look", test_look },   { "device", test_device } };
 	for (const auto& t : tests)
 		if (argc < 2 || std::any_of(argv + 1, argv + argc, [&](const char* a) { return std::strcmp(a, t.name) == 0; })) t.run(device.Get());
 	std::printf("%d ok, %d failed\n", g_passed, g_failed);
