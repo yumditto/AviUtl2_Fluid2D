@@ -84,7 +84,7 @@ void clear(Instance& inst) {
 	if (same.different) different += L"（最初は " + std::to_wstring(same.first) + L" フレーム目）";
 	// 別のレイヤーの過去の絵は、消すとまた描かれるまで作れないので残す
 	const auto& pictures = inst.layers.pictures;
-	const std::wstring kept = pictures.count() ? L"。発生源の絵 " + std::to_wstring(pictures.count()) + L" 枚 " + std::to_wstring(std::lround(pictures.bytes() / 1e6)) + L" MB は残した" : L"";
+	const std::wstring kept = pictures.count() ? L"。別のレイヤーの絵 " + std::to_wstring(pictures.count()) + L" 枚 " + std::to_wstring(std::lround(pictures.bytes() / 1e6)) + L" MB は残した" : L"";
 	log::info(L"キャッシュを消した：VRAM %d フレーム分 %.0f MB、メモリ %d フレーム分 %.0f MB。計算した数 %lld、そのうち前の結果と比べた数 %lld、違った数 %ls%ls", static_cast<int>(vram),
 			  static_cast<double>(vram) * mb, static_cast<int>(memory), static_cast<double>(memory) * mb, simulation.computed(), same.compared, different.c_str(), kept.c_str());
 }
@@ -109,12 +109,13 @@ LookParams read_look() {
 	return p;
 }
 
-// まだ作っていない表示では、「結果」を出す
+// 「キャッシュの状態」では、「結果」の上に重ねて描く
 sim::View read_view() {
 	switch (ui::fluid().view->value) {
 	case ui::kViewVelocity: return sim::View::Velocity;
 	case ui::kViewPressure: return sim::View::Pressure;
 	case ui::kViewHeat: return sim::View::Heat;
+	case ui::kViewObstacle: return sim::View::Obstacle;
 	case ui::kViewSource: return sim::View::Source;
 	default: return sim::View::Result;
 	}
@@ -202,7 +203,7 @@ bool paint(FILTER_PROC_VIDEO& video, Instance& inst, bool saving, std::wstring& 
 		overlay::draw_progress(device, target, L"事前計算中", job.done, job.total);
 	} else if (lacks) {
 		overlay::draw_warning(device, target, L"過去の絵が足りません（「事前計算」を押してください）");
-		if (!inst.lacked) log::warn(L"発生源のレイヤーの、過去の絵が足りません（%d フレーム目）。「品質」の「事前計算」を押してください", std::max(*simulation.lacks(), 0));
+		if (!inst.lacked) log::warn(L"別のレイヤーの、過去の絵が足りません（%d フレーム目）。「品質」の「事前計算」を押してください", std::max(*simulation.lacks(), 0));
 	} else if (!simulation.done()) {
 		const auto [done, total] = simulation.progress();
 		overlay::draw_progress(device, target, L"計算中", done, total);
@@ -230,7 +231,7 @@ bool draw(FILTER_PROC_VIDEO* video) {
 		video->clear_image_resource(L"object", PIXEL_RGBA(0, 0, 0, 0));
 	}
 	inst->failed = !ok;
-	anchors::place_sources(*video);
+	anchors::place(*video);
 	return true;
 }
 

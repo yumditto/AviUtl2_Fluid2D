@@ -4,15 +4,23 @@
 #include <cstdint>
 
 #include "shaders/smoke_cs.h"
+#include "shaders/smoke_solid_cs.h"
 #include "shaders/view_cs.h"
+#include "shaders/view_solid_cs.h"
 
 namespace f2d::sim {
 
 bool Look::draw(Device& device, Solver& solver, const FluidState& state, View view, const LookParams& params, ID3D11Texture2D* target, std::wstring& error) {
 	if (generation_ != device.generation()) {
 		*this = Look{};
-		if (!device.create_compute(g_view_cs, sizeof(g_view_cs), view_, error) || !device.create_compute(g_smoke_cs, sizeof(g_smoke_cs), smoke_, error)) return false;
 		generation_ = device.generation();
+	}
+	Shaders& shaders = shaders_[solver.grid().solid ? 1 : 0];
+	if (!shaders.view || !shaders.smoke) {
+		const bool made = solver.grid().solid
+							  ? device.create_compute(g_view_solid_cs, sizeof(g_view_solid_cs), shaders.view, error) && device.create_compute(g_smoke_solid_cs, sizeof(g_smoke_solid_cs), shaders.smoke, error)
+							  : device.create_compute(g_view_cs, sizeof(g_view_cs), shaders.view, error) && device.create_compute(g_smoke_cs, sizeof(g_smoke_cs), shaders.smoke, error);
+		if (!made) return false;
 	}
 	D3D11_TEXTURE2D_DESC d{};
 	target->GetDesc(&d);
@@ -55,14 +63,14 @@ bool Look::draw(Device& device, Solver& solver, const FluidState& state, View vi
 	else c.view = static_cast<uint32_t>(view);
 	if (!device.create_constants(&c, sizeof(c), constants, error)) return false;
 	if (view == View::Result) {
-		pass.shader = smoke_.Get();
+		pass.shader = shaders.smoke.Get();
 		pass.inputs = { state.smoke.srv.Get(), state.tint.srv.Get() };
 	} else {
-		pass.shader = view_.Get();
+		pass.shader = shaders.view.Get();
 		pass.inputs = { state.velocity.srv.Get(), state.heat.srv.Get(), view == View::Pressure ? solver.next_pressure(device, state).srv.Get() : nullptr };
 	}
-	pass.constants = { solver.constants(), solver.sources(), constants.Get() };
-	pass.pictures = solver.pictures();
+	pass.constants[2] = constants.Get();
+	solver.add_things(pass);
 	run(device, pass);
 	if (!direct) device.context()->CopyResource(target, own_.texture.Get());
 	return true;

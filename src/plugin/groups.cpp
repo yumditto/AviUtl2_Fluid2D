@@ -46,7 +46,7 @@ bool Groups::read_group(const EDIT_SECTION& edit, OBJECT_HANDLE object, Group& o
 			out.effect = effect;
 			out.enabled = on;
 		} else if (on) {
-			warn(told_effects_, L"グループ制御に足した効果は見ないので、発生源のレイヤーの位置や形がずれることがあります");
+			warn(told_effects_, L"グループ制御に足した効果は見ないので、別のレイヤーの位置や形がずれることがあります");
 		}
 	}
 	if (!out.effect) return false;
@@ -66,9 +66,9 @@ bool Groups::read_group(const EDIT_SECTION& edit, OBJECT_HANDLE object, Group& o
 	std::string names;
 	for (const auto& i : items) names += (names.empty() ? "" : "、") + i.key;
 	for (const char* const name : kItems) known = known && std::any_of(items.begin(), items.end(), [&](const AliasItem& i) { return i.key == name; });
-	if (!known) warn(told_items_, L"グループ制御の項目の名前が思っていた物と違うので、発生源のレイヤーの位置がずれることがあります（項目：" + widen(names) + L"）");
+	if (!known) warn(told_items_, L"グループ制御の項目の名前が思っていた物と違うので、別のレイヤーの位置がずれることがあります（項目：" + widen(names) + L"）");
 	const auto used = [&](const char* name) { return std::any_of(items.begin(), items.end(), [&](const AliasItem& i) { return i.key == name && is_used(i.value); }); };
-	if (used("Z") || used("X軸回転") || used("Y軸回転") || used("縦横比")) warn(told_depth_, L"グループ制御のX軸・Y軸の回転と、Z・縦横比は見ないので、発生源のレイヤーの位置がずれます");
+	if (used("Z") || used("X軸回転") || used("Y軸回転") || used("縦横比")) warn(told_depth_, L"グループ制御のX軸・Y軸の回転と、Z・縦横比は見ないので、別のレイヤーの位置がずれます");
 	return true;
 }
 
@@ -114,7 +114,7 @@ void Groups::read(const FILTER_PROC_VIDEO& video, int layers, bool all) {
 	if (text != text_ || !version_) version_++;
 	text_ = std::move(text);
 	if (o.is_group_target() == above(own_layer_, own_joins_, o.frame).empty())
-		warn(told_own_, L"「流体」にかかるグループ制御を正しく見つけられないので、発生源のレイヤーの位置がずれることがあります");
+		warn(told_own_, L"「流体」にかかるグループ制御を正しく見つけられないので、別のレイヤーの位置がずれることがあります");
 }
 
 // layer の物を動かすグループ制御。近い順

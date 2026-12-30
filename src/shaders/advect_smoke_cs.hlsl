@@ -1,6 +1,7 @@
 // 煙を流し、消えた分を引いて、発生源の煙を足す
 // 流れをさかのぼった位置の、まわりの16個を3次で混ぜる。いちばん近い4つの値は超えさせない
 #include "sources.hlsli"
+#include "solids.hlsli"
 Texture2D<float2> velocity : register(t0);
 Texture2D<float4> smoke : register(t1);	 // 発生源1〜4の煙の量
 RWTexture2D<float4> result : register(u0);
@@ -47,8 +48,8 @@ void csmain(uint3 id : SV_DispatchThreadID) {
 	result.GetDimensions(count.x, count.y);
 	if (any(id.xy >= count)) return;
 	const float2 p = (float2(id.xy) + 0.5) * texel / cell;
-	const float2 from = trace(velocity, p, -dt), carried = way_to(from, p) * cell;
-	const float2 at = from * cell / texel;
+	const float2 from = travel(velocity, p, -dt), carried = way_to(from, p) * cell;
+	const float2 at = clear_of_solids(from, 1.5 * texel.x) * cell / texel;	// 縁に近すぎると、障害物の中の画素も混ざって、縁に点々が出る
 	float4 v = smoke_at(smoke, at, int2(count)) * smoke_keep;
 #ifdef F2D_TINT
 	const float4 tinted = float4(has_color(0), has_color(1), has_color(2), has_color(3));
@@ -66,8 +67,9 @@ void csmain(uint3 id : SV_DispatchThreadID) {
 #endif
 		v = max(v, mine * sources[k].smoke * source.a);
 	}
-	result[id.xy] = clamp(finite(v), 0.0, kMaxAmount);
+	const float keep = deep_inside(p) ? 0.0 : 1.0;
+	result[id.xy] = clamp(finite(v), 0.0, kMaxAmount) * keep;
 #ifdef F2D_TINT
-	tint_result[id.xy] = float4(clamp(finite(color.rgbb).rgb, 0.0, kMaxAmount), 0.0);
+	tint_result[id.xy] = float4(clamp(finite(color.rgbb).rgb, 0.0, kMaxAmount) * keep, 0.0);
 #endif
 }

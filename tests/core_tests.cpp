@@ -11,6 +11,7 @@
 #include "core/emission.h"
 #include "core/grid.h"
 #include "core/half.h"
+#include "core/obstacles.h"
 #include "core/past.h"
 #include "core/placement.h"
 #include "core/record.h"
@@ -264,6 +265,65 @@ void test_motion() {
 	CHECK(std::abs(e.ax - 1060.0f) < 1e-2f && e.left > 0.0f && e.right < 1920.0f);
 }
 
+// 障害物の動きの記録と、1回ごとの位置
+void test_obstacles() {
+	using namespace f2d;
+	Record r;
+	r.frames.resize(20);
+	for (size_t i = 0; i < 20; i++) {
+		ObstacleParams& o = r.frames[i].obstacles[1];
+		o.kind = ObstacleKind::Box;
+		o.x = static_cast<float>(i) * 6.0f + (i >= 15 ? 500.0f : 0.0f);
+		o.width = 100.0f + static_cast<float>(i) * 3.0f;
+		o.height = 40.0f;
+		o.angle = static_cast<float>(i) * 9.0f;
+		o.slip = 0.25f;
+	}
+	r.link_motion();
+	const FrameParams& p = r.frames[5];
+	const ObstacleParams &o = p.obstacles[1], &jump = r.frames[15].obstacles[1];
+	CHECK(o.dx == 6.0f && o.dy == 0.0f && o.dwidth == 3.0f && o.dheight == 0.0f && o.dangle == 9.0f);
+	CHECK(jump.dx == 0.0f && jump.dangle == 9.0f && p.obstacles[0] == ObstacleParams{});
+	Record other = r;
+	for (size_t i = 7; i < 20; i++) other.frames[i].obstacles[1].slip = 0.5f;
+	CHECK(first_change(r, other) == 7);
+
+	// 1フレームの中を分けた位置は、前のフレームの位置から今の位置まで続く
+	SimSetup setup;
+	setup.rate = 30;
+	setup.substeps = 3;
+	const Grid g = make_grid(setup);
+	for (int step = 0; step < 3; step++) {
+		const Solid s = make_solids(setup, g, p, step)[1];
+		const float done = static_cast<float>(step + 1) / 3.0f, angle = (36.0f + 9.0f * done) / 180.0f * 3.14159265f;
+		CHECK(std::abs(s.x - (960.0f + 24.0f + 6.0f * done)) < 1e-3f && s.y == 540.0f && std::abs(s.half_x - (112.0f + 3.0f * done) * 0.5f) < 1e-3f && s.half_y == 20.0f);
+		CHECK(std::abs(s.cos - std::cos(angle)) < 1e-5f && std::abs(s.sin - std::sin(angle)) < 1e-5f);
+		CHECK(s.move_x == 180.0f && s.move_y == 0.0f && std::abs(s.spin - 270.0f / 180.0f * 3.14159265f) < 1e-4f && std::abs(s.grow_x - 90.0f / (s.half_x * 2.0f)) < 1e-4f && s.grip == 0.75f);
+	}
+	CHECK(make_solids(setup, g, p, 0)[0].kind == 0);
+
+	// 絵の大きさが分からない間は、ない物とみなす。「反転」は、外側
+	FrameParams layer;
+	layer.obstacles[0].kind = ObstacleKind::Layer;
+	layer.obstacles[0].invert = true;
+	layer.obstacles[0].width = -1.0f;
+	CHECK(make_solids(setup, g, layer, 0)[0].kind == 0);
+	const Solid s = make_solids(setup, g, layer, 0, { ShapeSize{ 30.0f, 20.0f } })[0];
+	CHECK(s.kind == static_cast<int>(ObstacleKind::Layer) && s.half_x == -30.0f && s.half_y == 20.0f && s.side == -1.0f);
+
+	// 分け方が自動なら、速く動くフレームだけ細かくする
+	setup.substeps = 0;
+	FrameParams fast;
+	fast.obstacles[0].kind = ObstacleKind::Circle;
+	CHECK(make_stepping(setup, fast).substeps == 4);
+	fast.obstacles[0].dx = static_cast<float>(setup.cell) * 2.0f * 5.0f;
+	CHECK(make_stepping(setup, fast).substeps == 5);
+	fast.obstacles[0].dx = 1e9f;
+	CHECK(make_stepping(setup, fast).substeps == 8);
+	fast.obstacles[0].kind = ObstacleKind::None;
+	CHECK(make_stepping(setup, fast).substeps == 4);
+}
+
 void test_stepping() {
 	using namespace f2d;
 	const auto substeps = [](int rate, int scale) {
@@ -493,6 +553,7 @@ int main() {
 	test_borders();
 	test_emits();
 	test_motion();
+	test_obstacles();
 	test_stepping();
 	test_half();
 	std::printf("%d 件成功、%d 件失敗\n", g_passed, g_failed);

@@ -5,6 +5,7 @@
 //   発生源は4つまで。2.x=100 のように、番号を付けて書く（1番目は付けなくてよい）。kind は point・line・ring・box・bottom・top・left・right・layer
 //   layer は picture=名前 picture_size=幅x高さ channel=alpha（luma・color）で、RGBA 8bit をそのまま並べたファイル（乗算しないアルファ）を発生源にする
 //   名前に %d があれば、フレームの番号に置きかえて、フレームごとに読む。box_width・box_height は拡大率（1=等倍）
+//   障害物も4つまで。w1.kind=circle w1.x=100 w1.size=150 のように書く。kind は circle・box・layer。size・box_width・box_height・angle・slip（1=100%）・invert=1
 //   絵は「view の名前_フレーム番号.png」。view を並べると、1回の計算で全部を書く
 #include <d3d11.h>
 
@@ -40,15 +41,16 @@ int fail(const std::wstring& error) {
 	return 1;
 }
 
-// 発生源にする絵のファイル
+// 発生源か障害物にする絵のファイル
 struct PictureFile {
 	std::string name;
 	int width = 0, height = 0;
 
 	bool moving() const { return name.find("%d") != std::string::npos; }
-	uint64_t id(size_t source, int frame) const { return (source + 1) * 1000000 + (moving() ? static_cast<uint64_t>(std::max(frame, 0)) : 0); }
+	// index は、発生源なら0〜3、障害物なら4〜7
+	uint64_t id(size_t index, int frame) const { return (index + 1) * 1000000 + (moving() ? static_cast<uint64_t>(std::max(frame, 0)) : 0); }
 	// 本体と同じ、乗算済みアルファの16bit小数の画像にして、残す
-	bool load(Device& device, Pictures& pictures, size_t source, int frame, Channel channel, std::wstring& error) const {
+	bool load(Device& device, Pictures& pictures, size_t index, int frame, Channel channel, std::wstring& error) const {
 		std::string path = name;
 		if (moving()) path.replace(path.find("%d"), 2, std::to_string(std::max(frame, 0)));
 		const size_t count = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
@@ -57,7 +59,7 @@ struct PictureFile {
 		const bool read = file && count > 0 && std::fread(bytes.data(), 1, count, file) == count;
 		if (file) std::fclose(file);
 		if (!read) {
-			error = L"発生源の絵を読めない";
+			error = L"レイヤーの絵を読めない";
 			return false;
 		}
 		std::vector<uint16_t> pixels(count);
@@ -65,7 +67,7 @@ struct PictureFile {
 		Device::Texture image;
 		if (!device.create_texture(static_cast<UINT>(width), static_cast<UINT>(height), DXGI_FORMAT_R16G16B16A16_FLOAT, image, error)) return false;
 		device.context()->UpdateSubresource(image.texture.Get(), 0, nullptr, pixels.data(), static_cast<UINT>(width) * 8, 0);
-		return pictures.add(device, id(source, frame), image.texture.Get(), channel, 1.0, 0, error);
+		return pictures.add(device, id(index, frame), image.texture.Get(), channel, 1.0, 0, error);
 	}
 };
 
@@ -79,8 +81,8 @@ int main(int argc, char** argv) {
 	int first = 0, last = 119, step = 1;
 	std::vector<std::pair<std::string, View>> outputs;
 	bool hardware = false;
-	PictureFile files[kMaxSources];
-	const std::map<std::string, View> views = { { "result", View::Result }, { "velocity", View::Velocity }, { "pressure", View::Pressure }, { "heat", View::Heat }, { "source", View::Source } };
+	PictureFile files[kMaxSources + kMaxObstacles];
+	const std::map<std::string, View> views = { { "result", View::Result }, { "velocity", View::Velocity }, { "pressure", View::Pressure }, { "heat", View::Heat }, { "source", View::Source }, { "obstacle", View::Obstacle } };
 	std::map<std::string, int*> ints = { { "width", &setup.width }, { "height", &setup.height }, { "rate", &setup.rate }, { "scale", &setup.scale },
 										 { "first", &first },		{ "last", &last },			 { "step", &step },		  { "substeps", &setup.substeps } };
 	std::map<std::string, double*> numbers = { { "cell", &setup.cell }, { "texel", &setup.texel }, { "preroll", &setup.preroll }, { "density", &look_params.density } };
@@ -92,6 +94,8 @@ int main(int argc, char** argv) {
 		{ "direction", &S::direction }, { "radial", &S::radial }, { "inherit", &S::inherit }, { "start", &S::start }, { "end", &S::end },	{ "interval", &S::interval },
 		{ "length", &S::length }, { "noise", &S::noise },	{ "noise_size", &S::noise_size },
 	};
+	using O = ObstacleParams;
+	const std::map<std::string, float O::*> obstacle_tracks = { { "x", &O::x }, { "y", &O::y }, { "size", &O::width }, { "box_width", &O::width }, { "box_height", &O::height }, { "angle", &O::angle }, { "slip", &O::slip } };
 	// 選ぶ値
 	const auto kind = [](S& s, const std::string& v) {
 		const std::map<std::string, SourceKind> names = { { "none", SourceKind::None }, { "point", SourceKind::Point }, { "line", SourceKind::Line }, { "ring", SourceKind::Ring }, { "box", SourceKind::Box }, { "bottom", SourceKind::Edge }, { "top", SourceKind::Edge }, { "left", SourceKind::Edge }, { "right", SourceKind::Edge }, { "layer", SourceKind::Layer } };
@@ -115,7 +119,23 @@ int main(int argc, char** argv) {
 		const bool numbered = name.size() > 2 && name[1] == '.' && name[0] >= '1' && name[0] < '1' + kMaxSources;
 		const size_t source = numbered ? static_cast<size_t>(name[0] - '1') : 0;
 		const std::string part = numbered ? name.substr(2) : name;
-		if (ints.count(name)) *ints[name] = std::atoi(value.c_str());
+		// 「w2.x=100」は、2番目の障害物
+		if (name.size() > 3 && name[0] == 'w' && name[2] == '.' && name[1] >= '1' && name[1] < '1' + kMaxObstacles) {
+			const size_t k = static_cast<size_t>(name[1] - '1');
+			const std::string key = name.substr(3);
+			O& o = begin.obstacles[k];
+			PictureFile& file = files[kMaxSources + k];
+			const std::map<std::string, ObstacleKind> kinds = { { "circle", ObstacleKind::Circle }, { "box", ObstacleKind::Box }, { "layer", ObstacleKind::Layer } };
+			setup.solid = true;
+			if (obstacle_tracks.count(key)) std::tie(o.*obstacle_tracks.at(key), end.obstacles[k].*obstacle_tracks.at(key)) = range(value);
+			else if (key == "kind" && kinds.count(value)) o.kind = kinds.at(value);
+			else if (key == "invert") o.invert = value == "1";
+			else if (key == "picture") file.name = value;
+			else if (key == "picture_size") std::sscanf(value.c_str(), "%dx%d", &file.width, &file.height);
+			else if (key == "channel" && (value == "alpha" || value == "luma")) o.channel = value == "luma" ? Channel::Luma : Channel::Alpha;
+			else return fail(L"分からない引数がある");
+		}
+		else if (ints.count(name)) *ints[name] = std::atoi(value.c_str());
 		else if (numbers.count(name)) *numbers[name] = std::atof(value.c_str());
 		else if (tracks.count(name)) std::tie(begin.*tracks.at(name), end.*tracks.at(name)) = range(value);
 		else if (source_tracks.count(part)) {
@@ -156,14 +176,23 @@ int main(int argc, char** argv) {
 		for (const auto& [name, value] : tracks) p.*value = std::lerp(begin.*value, end.*value, t);
 		for (size_t k = 0; k < kMaxSources; k++)
 			for (const auto& [name, value] : source_tracks) p.sources[k].*value = std::lerp(begin.sources[k].*value, end.sources[k].*value, static_cast<float>(t));
+		for (size_t k = 0; k < kMaxObstacles; k++)
+			for (const auto& [name, value] : obstacle_tracks) p.obstacles[k].*value = std::lerp(begin.obstacles[k].*value, end.obstacles[k].*value, static_cast<float>(t));
 	}
-	for (int i = 0; i <= last; i++)
+	for (int i = 0; i <= last; i++) {
 		for (size_t k = 0; k < kMaxSources; k++) {
 			if (begin.sources[k].kind != SourceKind::Layer) continue;
 			SourceParams& s = record.frames[static_cast<size_t>(i)].sources[k];
 			s.picture = files[k].id(k, i);
 			s.body = 1;
 		}
+		for (size_t k = 0; k < kMaxObstacles; k++) {
+			if (begin.obstacles[k].kind != ObstacleKind::Layer) continue;
+			O& o = record.frames[static_cast<size_t>(i)].obstacles[k];
+			o.picture = files[kMaxSources + k].id(kMaxSources + k, i);
+			o.body = 1;
+		}
+	}
 	record.link_motion();
 	record.shorten();
 	const auto shared = std::make_shared<const Record>(record);
@@ -190,8 +219,12 @@ int main(int argc, char** argv) {
 			if (!simulation.advance(device, shared, frame, {}, error, Simulation::kNoLimit, &pictures)) return fail(error);
 			if (!simulation.lacks()) break;
 			const int at = *simulation.lacks();
-			for (size_t k = 0; k < kMaxSources; k++)
-				if (begin.sources[k].kind == SourceKind::Layer && !pictures.has(files[k].id(k, at)) && !files[k].load(device, pictures, k, at, begin.sources[k].channel, error)) return fail(error);
+			for (size_t k = 0; k < kMaxSources + kMaxObstacles; k++) {
+				const bool source = k < kMaxSources;
+				const O& o = begin.obstacles[source ? 0 : k - kMaxSources];
+				if (source ? begin.sources[k].kind != SourceKind::Layer : o.kind != ObstacleKind::Layer) continue;
+				if (!pictures.has(files[k].id(k, at)) && !files[k].load(device, pictures, k, at, source ? begin.sources[k].channel : o.channel, error)) return fail(error);
+			}
 		}
 		for (const double ms : simulation.take_times()) sum += ms, measured++;
 		for (const auto& [name, view] : outputs) {

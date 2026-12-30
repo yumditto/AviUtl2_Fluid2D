@@ -1,5 +1,6 @@
 // 熱を流す（1回目）：流れをさかのぼった位置の値を読む
 #include "heat.hlsli"
+#include "solids.hlsli"
 Texture2D<float2> velocity : register(t0);
 Texture2D<float2> heat : register(t1);
 RWTexture2D<float2> result : register(u0);
@@ -8,5 +9,5 @@ RWTexture2D<float2> result : register(u0);
 void csmain(uint3 id : SV_DispatchThreadID) {
 	const int2 c = int2(id.xy);
 	if (any(c >= cells)) return;
-	result[c] = blend(heat_around(heat, trace(velocity, float2(c) + 0.5, -dt)));
+	result[c] = blend(heat_around(heat, travel(velocity, float2(c) + 0.5, -dt)));
 }

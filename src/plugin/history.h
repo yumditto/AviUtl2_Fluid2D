@@ -28,7 +28,7 @@ private:
 	bool warned_ = false;
 };
 
-// 今の設定で、発生源にするレイヤー
+// 今の設定で、発生源か障害物にするレイヤー
 std::vector<Layers::Use> used_layers(const FILTER_PROC_VIDEO& video);
 
 } // namespace f2d

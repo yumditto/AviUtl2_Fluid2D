@@ -54,6 +54,8 @@ float2 way_to(float2 a, float2 b) {
 	const float2 count = float2(cells), d = b - a;
 	return low == kLoop ? d - count * round(d / count) : d;
 }
+// 升目の位置 p を、画面の左上からの px にする
+float2 to_screen(float2 p) { return (p - origin) * cell; }
 // 辺の番号。つながる端では、いちばん右（下）の辺は、いちばん左（上）と同じ物
 int2 face(int2 c) { return low == kLoop && c == cells ? 0 : c; }
 // 壁の上の辺を、横切る流速は0

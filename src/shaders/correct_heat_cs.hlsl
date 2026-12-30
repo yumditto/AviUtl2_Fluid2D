@@ -1,5 +1,6 @@
 // 熱を流す（2回目、MacCormack）。冷めるのもここ
 #include "heat.hlsli"
+#include "solids.hlsli"
 Texture2D<float2> velocity : register(t0);
 Texture2D<float2> heat : register(t1);	 // 流す前
 Texture2D<float2> moved : register(t2);	 // 1回目の結果
@@ -10,8 +11,10 @@ void csmain(uint3 id : SV_DispatchThreadID) {
 	const int2 c = int2(id.xy);
 	if (any(c >= cells)) return;
 	const float2 p = float2(c) + 0.5;
-	const float2 v = moved[c] + 0.5 * (heat[c] - blend(heat_around(moved, trace(velocity, p, dt))));
-	const Around near = heat_around(heat, trace(velocity, p, -dt));
+	float2 from, to;
+	travel_both(velocity, p, dt, from, to);
+	const float2 v = moved[c] + 0.5 * (heat[c] - blend(heat_around(moved, to)));
+	const Around near = heat_around(heat, from);
 	const float2 limited = clamp(v, min(min(near.a, near.b), min(near.c, near.d)), max(max(near.a, near.b), max(near.c, near.d)));
-	result[c] = clamp(finite(limited) * float2(heat_keep, 1.0), 0.0, kMaxAmount);
+	result[c] = deep_inside(p) ? 0.0 : clamp(finite(limited) * float2(heat_keep, 1.0), 0.0, kMaxAmount);
 }

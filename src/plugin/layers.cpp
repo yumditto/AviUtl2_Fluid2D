@@ -25,6 +25,13 @@ struct Shift {
 };
 constexpr Shift kShifts[] = { { 0.0, 0.25 }, { 0.5, 0.25 }, { 0.0, -0.25 } };	 // 切り捨て、四捨五入、切り捨てで1つ前になる物
 
+// レイヤーを使う発生源か障害物を渡して、f を呼ぶ
+template <typename Frame, typename F>
+auto with(Frame& frame, const Layers::Use& use, F f) {
+	const size_t k = static_cast<size_t>(use.index);
+	return use.obstacle ? f(frame.obstacles[k]) : f(frame.sources[k]);
+}
+
 // 番号を混ぜる。0にはならない
 uint64_t mix(uint64_t h, uint64_t v) {
 	h = (h ^ v) * 0x9e3779b97f4a7c15ull;
@@ -79,13 +86,13 @@ Layers::Pose Layers::read_pose(const FILTER_PROC_VIDEO& video, const Body& body,
 	Pose out;
 	OBJECT_IMAGE_PARAM p{};
 	if (!video.get_output_image_param(body.handle, (frame - now_.frame) * now_.seconds, &p, sizeof(p))) {
-		if (!warned_pose_) log::warn(L"発生源のレイヤーの位置を読めない");
+		if (!warned_pose_) log::warn(L"別のレイヤーの位置を読めない");
 		warned_pose_ = true;
 		return out;
 	}
 	if (!warned_pose_ && (p.rx != 0.0f || p.ry != 0.0f || p.z != 0.0f)) {
 		warned_pose_ = true;
-		log::warn(L"発生源のレイヤーの、X軸・Y軸の回転とZは見ないので、位置がずれます");
+		log::warn(L"別のレイヤーの、X軸・Y軸の回転とZは見ないので、位置がずれます");
 	}
 	double cx = p.cx * p.sx, cy = p.cy * p.sy;	// 中心座標は、絵の真ん中からのずれ
 	Placement{ 0.0, 0.0, 1.0, p.rz }.turn(cx, cy);
@@ -149,7 +156,7 @@ void Layers::use_record(int number, Body& body, const std::string& why) {
 	body.plan = {};
 	body.plan.why = why;
 	revision_++;
-	log::info(L"発生源のレイヤー%d：過去の絵は、記録した物を使う（%ls）", number + 1, widen(why).c_str());
+	log::info(L"レイヤー%d：過去の絵は、記録した物を使う（%ls）", number + 1, widen(why).c_str());
 }
 
 // 相手の設定を読み、絵の中身が変わっていたら、過去の絵の得方を決め直す
@@ -183,7 +190,7 @@ void Layers::read_settings(FILTER_PROC_VIDEO& video, int number, Body& body) {
 		revision_++;
 		const wchar_t* const how = body.plan.how == PastPlan::How::Still ? L"今の絵と同じ物を使う" : body.plan.how == PastPlan::How::Remake ? L"設定から作り直す" : L"記録した物を使う";
 		const std::wstring why = body.plan.why.empty() ? L"" : L"（" + widen(body.plan.why) + L"）";
-		log::info(L"発生源のレイヤー%d：過去の絵は、%ls%ls", number + 1, how, why.c_str());
+		log::info(L"レイヤー%d：過去の絵は、%ls%ls", number + 1, how, why.c_str());
 	}
 	read_poses(video, body, true);
 }
@@ -316,7 +323,7 @@ bool Layers::keep(Body& body, int frame, const Use& use, ID3D11Texture2D* image)
 	const uint64_t id = body.picture(frame, use);
 	std::wstring error;
 	if (!pictures.add(gpu().device, id, image, use.channel, body.shrink(frame, use), drop_first, error)) {
-		log::error(L"発生源の絵を残せない：%ls", error.c_str());
+		log::error(L"別のレイヤーの絵を残せない：%ls", error.c_str());
 		return false;
 	}
 	if (how != PastPlan::How::Remake) body.owned.insert(id);
@@ -371,7 +378,7 @@ void Layers::take_now(FILTER_PROC_VIDEO& video, int number, Layer& layer) {
 	const std::wstring from = L"layer:" + std::to_wstring(number) + L"+";  // 「+」は、相手に付いた効果も入れる
 	ID3D11Texture2D* const real = video.copy_image_resource(kReal, from.c_str()) ? video.get_image_resource_texture2d(kReal) : nullptr;
 	if (!real) {
-		if (!layer.unreadable) log::warn(L"発生源のレイヤー%d の絵を読めない", number + 1);
+		if (!layer.unreadable) log::warn(L"レイヤー%d の絵を読めない", number + 1);
 		layer.unreadable = true;
 		return;
 	}
@@ -415,7 +422,7 @@ void Layers::collect() {
 				const auto r = std::find_if(b.recorded.begin(), b.recorded.end(), [&](const auto& v) { return b.picture(v.first, use) == answer.id; });
 				constexpr int kMost = 100;	// 描くたびに変わる絵もあるので、何度も取り替えない
 				if (r == b.recorded.end() || b.replaced >= kMost) continue;
-				if (++b.replaced == kMost) log::warn(L"発生源のレイヤー%d は、描くたびに絵が変わるので、結果が毎回変わることがあります", use.layer + 1);
+				if (++b.replaced == kMost) log::warn(L"レイヤー%d は、描くたびに絵が変わるので、結果が毎回変わることがあります", use.layer + 1);
 				b.recorded.erase(r);
 				revision_++;
 			}
@@ -460,10 +467,11 @@ void Layers::fill(std::vector<FrameParams>& frames) const {
 	for (const Use& u : uses_) {
 		const auto layer = layers_.find(u.layer);
 		for (int i = 0; i < static_cast<int>(frames.size()); i++) {
-			SourceParams& s = frames[static_cast<size_t>(i)].sources[static_cast<size_t>(u.source)];
-			s.channel = u.channel;
-			s.picture = 0;
-			s.body = 0;
+			with(frames[static_cast<size_t>(i)], u, [&](auto& s) {
+				s.channel = u.channel;
+				s.picture = 0;
+				s.body = 0;
+			});
 		}
 		if (layer == layers_.end()) continue;
 		for (size_t n = 0; n < layer->second.bodies.size(); n++) {
@@ -471,15 +479,16 @@ void Layers::fill(std::vector<FrameParams>& frames) const {
 			for (size_t p = 0; p < b.poses.size(); p++) {
 				const int frame = b.first + static_cast<int>(p);
 				if (frame >= static_cast<int>(frames.size())) break;
-				SourceParams& s = frames[static_cast<size_t>(frame)].sources[static_cast<size_t>(u.source)];
-				const Pose& pose = b.poses[p];
-				s.x = pose.x;
-				s.y = pose.y;
-				s.width = pose.scale_x;
-				s.height = pose.scale_y;
-				s.angle = pose.angle;
-				s.body = static_cast<int>(n) + 1;
-				s.picture = b.picture(frame, u);
+				with(frames[static_cast<size_t>(frame)], u, [&](auto& s) {
+					const Pose& pose = b.poses[p];
+					s.x = pose.x;
+					s.y = pose.y;
+					s.width = pose.scale_x;
+					s.height = pose.scale_y;
+					s.angle = pose.angle;
+					s.body = static_cast<int>(n) + 1;
+					s.picture = b.picture(frame, u);
+				});
 			}
 		}
 	}
@@ -490,17 +499,18 @@ bool Layers::prepare(FILTER_PROC_VIDEO& video, const Record& record, int from, i
 	for (int i = from; i <= last && kept.size() < sim::Pictures::kKeep; i++) {
 		const int frame = std::clamp(i, 0, now_.count - 1);	 // 始まる前は、始まりの絵
 		for (const Use& u : uses_) {
-			const SourceParams& s = record.at(frame).sources[static_cast<size_t>(u.source)];
-			if (!s.body || !emits(record.setup, s, i)) continue;
-			if (!s.picture) {
+			const FrameParams& p = record.at(frame);
+			const auto [there, picture] = with(p, u, [](const auto& s) { return std::pair(s.body != 0, s.picture); });
+			if (!there || (!u.obstacle && !emits(record.setup, p.sources[static_cast<size_t>(u.index)], i))) continue;
+			if (!picture) {
 				if (i == from) return false;
 				continue;
 			}
-			if (std::find(kept.begin(), kept.end(), s.picture) != kept.end()) continue;
-			kept.push_back(s.picture);
+			if (std::find(kept.begin(), kept.end(), picture) != kept.end()) continue;
+			kept.push_back(picture);
 			{
 				const std::lock_guard lock(gpu().mutex);
-				if (pictures.keep(s.picture)) continue;
+				if (pictures.keep(picture)) continue;
 			}
 			auto& bodies = layers_[u.layer].bodies;
 			const auto body = std::find_if(bodies.begin(), bodies.end(), [&](const Body& b) { return b.covers(frame); });

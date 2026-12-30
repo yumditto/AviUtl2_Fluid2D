@@ -38,6 +38,7 @@ add_library(f2dcore STATIC
 	src/core/emission.cpp
 	src/core/grid.cpp
 	src/core/half.cpp
+	src/core/obstacles.cpp
 	src/core/past.cpp
 	src/core/record.cpp
 	src/core/share.cpp
@@ -65,8 +66,35 @@ if(WIN32)
 		mg_smooth_cs
 		project_cs
 		resample_cs
+		shape_cs
 		smoke_cs
+		solid_flow_cs
+		solid_open_cs
 		view_cs
+	)
+	# 障害物があるときに使う物も作る（F2D_SOLID を付けて、名前の終わりを _solid_cs にする）
+	set(F2D_SOLID_SHADERS
+		advect_heat
+		advect_smoke
+		advect_tint
+		advect_velocity
+		correct_heat
+		correct_velocity
+		divergence
+		force
+		project
+		smoke
+		view
+	)
+	# 障害物があるときの圧力の計算。いちばん細かい段の物（_solid_cs）と、粗い段の物（_split_cs）を作る
+	set(F2D_SPLIT_SHADERS
+		mg_coarse
+		mg_group
+		mg_link
+		mg_part
+		mg_prolong
+		mg_restrict
+		mg_smooth
 	)
 	set(F2D_SHADER_DIR ${F2D_GENERATED}/shaders)
 	file(MAKE_DIRECTORY ${F2D_SHADER_DIR})
@@ -90,20 +118,31 @@ if(WIN32)
 
 	set(F2D_SHADER_HEADERS)
 	file(GLOB F2D_SHADER_INCLUDES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/shaders/*.hlsli ${CMAKE_SOURCE_DIR}/src/shaders/advect_smoke_cs.hlsl)
-	foreach(name ${F2D_SHADERS})
-		set(src ${CMAKE_SOURCE_DIR}/src/shaders/${name}.hlsl)
+	# file のシェーダーから、変数 g_name のヘッダー name.h を作る。残りの引数は fxc に渡す
+	function(f2d_add_shader file name)
+		set(src ${CMAKE_SOURCE_DIR}/src/shaders/${file}.hlsl)
 		set(out ${F2D_SHADER_DIR}/${name}.h)
 		if(F2D_FAKE_SHADERS)
 			file(WRITE ${out} "#pragma once\nconst BYTE g_${name}[] = { 0 };\n")
 		else()
 			add_custom_command(
 				OUTPUT ${out}
-				COMMAND ${FXC} /nologo /T cs_5_0 /E csmain /O3 /WX /I ${CMAKE_SOURCE_DIR}/src/shaders /Vn g_${name} /Fh ${out} ${src}
+				COMMAND ${FXC} /nologo /T cs_5_0 /E csmain /O3 /WX ${ARGN} /I ${CMAKE_SOURCE_DIR}/src/shaders /Vn g_${name} /Fh ${out} ${src}
 				DEPENDS ${src} ${F2D_SHADER_INCLUDES}
-				COMMENT "fxc ${name}.hlsl"
+				COMMENT "fxc ${name}"
 				VERBATIM)
 		endif()
-		list(APPEND F2D_SHADER_HEADERS ${out})
+		set(F2D_SHADER_HEADERS ${F2D_SHADER_HEADERS} ${out} PARENT_SCOPE)
+	endfunction()
+	foreach(name ${F2D_SHADERS})
+		f2d_add_shader(${name} ${name})
+	endforeach()
+	foreach(name ${F2D_SOLID_SHADERS})
+		f2d_add_shader(${name}_cs ${name}_solid_cs /D F2D_SOLID)
+	endforeach()
+	foreach(name ${F2D_SPLIT_SHADERS})
+		f2d_add_shader(${name}_cs ${name}_solid_cs /D F2D_SOLID)
+		f2d_add_shader(${name}_cs ${name}_split_cs /D F2D_SOLID /D F2D_SPLIT)
 	endforeach()
 
 	add_library(f2dsim STATIC
@@ -115,6 +154,7 @@ if(WIN32)
 		src/sim/pictures.cpp
 		src/sim/pool.cpp
 		src/sim/readback.cpp
+		src/sim/shape.cpp
 		src/sim/simulation.cpp
 		src/sim/solver.cpp
 		src/sim/state_check.cpp

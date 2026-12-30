@@ -13,9 +13,11 @@ size_t count_in(double bytes, size_t size) { return static_cast<size_t>(std::max
 
 constexpr int kFirst = std::numeric_limits<int>::min();	 // 始まる前も入れた、全部のフレーム
 
-// このフレームで出す発生源の絵が、まだ用意できていないか
+// このフレームで使う発生源か障害物の絵が、まだ用意できていないか
 bool missing(const SimSetup& setup, const FrameParams& p, int frame, const Pictures* pictures) {
-	return pictures && std::any_of(p.sources.begin(), p.sources.end(), [&](const SourceParams& s) { return s.kind == SourceKind::Layer && s.body && !pictures->has(s.picture) && emits(setup, s, frame); });
+	if (!pictures) return false;
+	return std::any_of(p.sources.begin(), p.sources.end(), [&](const SourceParams& s) { return s.kind == SourceKind::Layer && s.body && !pictures->has(s.picture) && emits(setup, s, frame); }) ||
+		   std::any_of(p.obstacles.begin(), p.obstacles.end(), [&](const ObstacleParams& o) { return o.kind == ObstacleKind::Layer && o.body && !pictures->has(o.picture); });
 }
 
 } // namespace

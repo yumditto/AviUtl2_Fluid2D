@@ -1,4 +1,4 @@
-// 発生源にする、別のレイヤーの物：過去の位置と絵を用意する（docs/01 の3.6）
+// 発生源や障害物にする、別のレイヤーの物：過去の位置と絵を用意する（docs/01 の3.6）
 #pragma once
 #include <cstdint>
 #include <map>
@@ -17,11 +17,12 @@ namespace f2d {
 // 本体の関数を呼ぶので、書いてある物のほかは、gpu().mutex を持たないで呼ぶ
 class Layers {
 public:
-	// 発生源 k の、相手のレイヤー（0からの番号）と、使う値
+	// 発生源か障害物の、相手のレイヤー（どちらも0からの番号）と、使う値
 	struct Use {
-		int source = 0, layer = 0;
+		int index = 0, layer = 0;
 		Channel channel = Channel::Alpha;
-		double fine = 1.0;	// 絵に要る細かさ（画面の px）
+		double fine = 1.0;		// 絵に要る細かさ（画面の px）
+		bool obstacle = false;	// index は、障害物の番号
 
 		bool operator==(const Use&) const = default;
 	};
@@ -30,7 +31,7 @@ public:
 	void read(FILTER_PROC_VIDEO& video, const std::vector<Use>& uses, bool saving);
 	// 前に呼んだときから、fill の結果が変わったら増える
 	long long revision() const { return revision_; }
-	// 発生源の、全部のフレームの位置と絵の番号を入れる。frames の数は、オブジェクトの長さ
+	// 発生源と障害物の、全部のフレームの位置と絵の番号を入れる。frames の数は、オブジェクトの長さ
 	void fill(std::vector<FrameParams>& frames) const;
 	// from から last までの、まだない絵を作り直す（いくつか作ったら戻る）。作り直せない絵は、ないことにする（revision が増える）
 	// from の絵がなく、どうしても作れないときは false

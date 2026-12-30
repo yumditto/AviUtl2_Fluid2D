@@ -148,17 +148,18 @@ StateScope::~StateScope() {
 
 void run(Device& device, const Dispatch& d) {
 	ID3D11DeviceContext* context = device.context();
+	std::array<ID3D11ShaderResourceView*, 12> views{};
+	static_assert(views.size() == std::tuple_size_v<decltype(d.inputs)> + std::tuple_size_v<decltype(d.pictures)> + std::tuple_size_v<decltype(d.shapes)>);
+	std::copy(d.shapes.begin(), d.shapes.end(), std::copy(d.pictures.begin(), d.pictures.end(), std::copy(d.inputs.begin(), d.inputs.end(), views.begin())));
 	context->CSSetShader(d.shader, nullptr, 0);
 	context->CSSetConstantBuffers(0, static_cast<UINT>(d.constants.size()), d.constants.data());
-	context->CSSetShaderResources(0, static_cast<UINT>(d.inputs.size()), d.inputs.data());
-	context->CSSetShaderResources(static_cast<UINT>(d.inputs.size()), static_cast<UINT>(d.pictures.size()), d.pictures.data());
+	context->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
 	const std::array<ID3D11UnorderedAccessView*, 2> outputs = { d.output, d.output2 }, no_outputs{};
 	context->CSSetUnorderedAccessViews(0, static_cast<UINT>(outputs.size()), outputs.data(), nullptr);
 	context->Dispatch(d.groups_x, d.groups_y, 1);
-	const std::array<ID3D11ShaderResourceView*, 8> no_inputs{};
-	static_assert(no_inputs.size() == std::tuple_size_v<decltype(d.inputs)> + std::tuple_size_v<decltype(d.pictures)>);
+	views = {};
 	context->CSSetUnorderedAccessViews(0, static_cast<UINT>(no_outputs.size()), no_outputs.data(), nullptr);
-	context->CSSetShaderResources(0, static_cast<UINT>(no_inputs.size()), no_inputs.data());
+	context->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
 }
 
 } // namespace f2d::sim

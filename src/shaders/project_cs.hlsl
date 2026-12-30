@@ -1,5 +1,5 @@
 // 圧力の差を流速から引く。これで、わき出しも吸い込みもない流れになる
-#include "fluid.hlsli"
+#include "solids.hlsli"
 Texture2D<float2> velocity : register(t0);
 Texture2D<float> pressure : register(t1);
 RWTexture2D<float2> result : register(u0);
@@ -20,5 +20,12 @@ void csmain(uint3 id : SV_DispatchThreadID) {
 	const float here = pressure_at(c);
 	if (c.y < cells.y) v.x -= (here - pressure_at(c - int2(1, 0))) * slope.x;
 	if (c.x < cells.x) v.y -= (here - pressure_at(c - int2(0, 1))) * slope.y;
+#ifdef F2D_SOLID
+	const float2 a = open[c];
+	if (any(a <= 0.0)) {  // ふさがった辺は、障害物と一緒に動く
+		const float2 own = solid_at_faces(c);
+		v = a > 0.0 ? v : own;
+	}
+#endif
 	result[id.xy] = v;
 }

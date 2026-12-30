@@ -688,7 +688,7 @@ void test_layers(void* fluid) {
 	const auto slide = [=](int frame) { return place(-100.0f + 2.0f * static_cast<float>(frame - kStart), 40.0f); };
 	g_objects = { { 1, kLayer, kStart + 10, kStart + 24, { kShape, blur, kOutput }, slide }, { 2, kLayer, kStart + 40, kStart + 60, { kShape, kOutput }, slide } };
 	const auto moving = finish(kFrame, fluid);
-	check(logged({ "発生源のレイヤー7", "今の絵と同じ" }) && !has_band(moving), "図形は、今の絵を過去にも使う");
+	check(logged({ "レイヤー7", "今の絵と同じ" }) && !has_band(moving), "図形は、今の絵を過去にも使う");
 	check(alpha(moving, -60, 0) > 0.3f && alpha(moving, 0, 0) == 0.0f, "終わった物の、過去の位置から煙が出ている");
 	check(moving == fresh(kFrame) && moving == in_order(kFrame), "頭からでも途中からでも同じ絵");
 	check(g_param.x == 0.0f, "描いている物の位置を変えない");
@@ -704,7 +704,7 @@ void test_layers(void* fluid) {
 	g_objects = { { 3, kLayer, kStart, kEnd, { kShape, blur, kOutput }, [=](int) { return place(0.0f, 0.0f); } } };
 	g_objects[0].effects[0].moves["サイズ"] = { { kStart, 10.0 }, { kEnd, 129.0 } };
 	const auto growing = finish(kFrame, fluid);
-	check(logged({ "発生源のレイヤー7", "設定から作り直す" }) && !has_band(growing) && g_executed == 30 + 1, "過去の絵を作り直す：" + std::to_string(g_executed));
+	check(logged({ "レイヤー7", "設定から作り直す" }) && !has_band(growing) && g_executed == 30 + 1, "過去の絵を作り直す：" + std::to_string(g_executed));
 	check(growing == fresh(kFrame) && growing == in_order(kFrame), "作り直した絵でも、順に描いたのと同じ");
 	check(finish(kFrame - 20, fluid) != growing && finish(kFrame, fluid) == growing, "戻っても同じ絵");
 
@@ -728,6 +728,118 @@ void test_layers(void* fluid) {
 	check(red[middle] > 0.5f && red[middle + 1] < 0.01f && red == in_order(kFrame), "絵の色の煙");
 	channel->value = 0;
 	use_layer(false);
+}
+
+// 障害物：円・四角・レイヤー、アンカー、確認表示
+void test_obstacles(void* fluid) {
+	constexpr int kFrame = kStart + 20, kFirst = 4 * 4;	 // アンカーの番号は、発生源4つの後ろ
+	const auto track = [](const std::wstring& name) { return item<FILTER_ITEM_TRACK>(0, name.c_str()); };
+	const auto select = [](const std::wstring& name, int value) { item<FILTER_ITEM_SELECT>(0, name.c_str())->value = value; };
+	const auto at = [](const std::vector<float>& pixels, double x, double y, int color = 3) { return pixels[(static_cast<size_t>(kHeight / 2 + y) * kWidth + static_cast<size_t>(kWidth / 2 + x)) * 4 + static_cast<size_t>(color)]; };
+	const auto fresh = [&](int frame) {
+		void* other = g_tables[0]->func_create(51);
+		auto pixels = draw(0, frame, other);
+		g_tables[0]->func_destroy(51, other);
+		return pixels;
+	};
+	const auto view = [&](int choice) {
+		select(L"表示", choice);
+		auto pixels = finish(kFrame, fluid);
+		select(L"表示", 0);
+		return pixels;
+	};
+
+	FILTER_ITEM_TRACK* const preroll = track(L"始まる前");
+	const double before_preroll = preroll->value;
+	preroll->value = 0.2;  // 速く終わるように
+	const auto plain = finish(kFrame, fluid);
+	check(at(plain, 0, 0) > 0.5f, "障害物がなければ、真ん中を煙が通る");
+	const int before = clear_cache();
+	finish(kFrame, fluid);
+	track(L"障害物1::X")->value = 50.0;
+	select(L"障害物1::種類", 2);
+	track(L"障害物1::X")->value = 0.0;
+	check(finish(kFrame, fluid) == plain && clear_cache() - before == 12 + 20, "数が0なら、障害物の項目では計算し直さない");
+
+	// 円
+	select(L"障害物::数", 1);
+	select(L"障害物1::種類", 1);
+	track(L"障害物1::大きさ")->value = 50.0;
+	const auto round = finish(kFrame, fluid);
+	check(g_anchors.size() == 3 && g_anchors.count(kFirst) && g_anchors[kFirst].x == 0.0f && g_anchors[kFirst].y == 0.0f, "円のアンカー：" + std::to_string(g_anchors.size()));
+	check(at(round, 0, 0) == 0.0f && round != plain && round == in_order(kFrame), "円の中に煙が入らない");
+	drag(kFirst, 40.0f, -10.0f);
+	check(track(L"障害物1::X")->value == 40.0 && track(L"障害物1::Y")->value == -10.0 && track(L"発生源1::X")->value == 0.0, "ドラッグで円が動く");
+	const auto aside = finish(kFrame, fluid);
+	check(at(aside, 40, -10) == 0.0f && aside != round, "動かした円をよける");
+	const auto shown = view(4);
+	check(at(shown, 40, -10) != at(shown, -100, -10) || at(shown, 40, -10, 0) != at(shown, -100, -10, 0), "確認表示の「障害物」");
+	track(L"障害物1::X")->value = track(L"障害物1::Y")->value = 0.0;
+	track(L"障害物1::すべり")->value = 0.0;
+	const auto rough = finish(kFrame, fluid);
+	check(rough != round, "「すべり」で絵が変わる");
+	track(L"障害物1::すべり")->value = 100.0;
+	check(finish(kFrame, fluid) == round, "戻せば元の絵");
+
+	// 動く円
+	g_moves[L"障害物1::X"] = { { kStart, -60.0 }, { kEnd, 60.0 } };
+	const auto moving = finish(kFrame, fluid);
+	check(moving != round && moving == in_order(kFrame) && g_anchors[kFirst].x > -60.0f && g_anchors[kFirst].x < 0.0f, "移動で動く円と、そのアンカー");
+	g_moves.clear();
+	track(L"障害物1::X")->value = 0.0;
+
+	// 四角
+	select(L"障害物1::種類", 2);
+	track(L"障害物1::幅")->value = 80.0;
+	track(L"障害物1::高さ")->value = 20.0;
+	const auto wide = finish(kFrame, fluid);
+	check(g_anchors.size() == 4 && g_anchors[kFirst + 3].flag == ANCHOR_HANDLE::FLAG_SMALL_POINT && g_anchors[kFirst + 3].x == 40.0f && at(wide, 30, 0) == 0.0f, "四角と、角度のアンカー");
+	drag(kFirst + 3, 0.0f, 50.0f);
+	check(std::abs(track(L"障害物1::角度")->value - 90.0) < 0.01, "ドラッグで四角が回る");
+	const auto tall = finish(kFrame, fluid);
+	check(at(tall, 0, 30) == 0.0f && tall != wide, "回した四角");
+
+	// レイヤー。発生源と違い、煙が出ていない間も過去の絵が要る
+	select(L"障害物1::種類", 0);
+	track(L"障害物1::レイヤー")->value = kLayer + 1;
+	g_objects.clear();
+	check(at(finish(kFrame, fluid), 0, 0) > 0.5f, "物がなければ、障害物もない");
+	g_objects = { { 21, kLayer, kStart, kEnd, { kShape, kOutput }, [](int) { return place(0.0f, 0.0f); } } };
+	const auto square = finish(kFrame, fluid);
+	check(g_anchors.size() == 2 && !has_band(square) && at(square, 0, 0) == 0.0f && square == in_order(kFrame), "レイヤーの形をよける");
+	g_objects[0].pose = [](int frame) { return place(-50.0f + static_cast<float>(frame - kStart), 0.0f); };
+	const auto pushed = finish(kFrame, fluid);
+	check(pushed != square && at(pushed, -30, 0) == 0.0f && pushed == fresh(kFrame), "レイヤーの動きに合わせて動く");
+	g_objects[0].pose = [](int) { return place(0.0f, 40.0f); };
+	item<FILTER_ITEM_CHECK>(0, L"障害物1::反転")->value = true;
+	const auto inside = finish(kFrame, fluid);
+	check(inside != square && at(inside, 0, 0) == 0.0f, "「反転」なら、絵の外が障害物");
+	item<FILTER_ITEM_CHECK>(0, L"障害物1::反転")->value = false;
+	const FakeEffect odd{ "謎の入力", EDIT_HANDLE::EFFECT_TYPE_INPUT, { { "サイズ", "40" } }, {}, true };
+	g_objects = { { 22, kLayer, kStart, kEnd, { odd, kOutput }, [](int) { return place(0.0f, 0.0f); } } };
+	g_log_errors = 0;
+	check(has_band(draw(0, kFrame, fluid)) && logged({ "過去の絵が足りません" }) && g_log_errors == 1, "障害物の過去の絵が足りないときの帯");
+	g_log_errors = 0;
+
+	// 自分のレイヤーは使えない
+	track(L"障害物1::レイヤー")->value = g_object.layer + 1;
+	check(!has_band(finish(kFrame, fluid)), "自分のレイヤーは障害物にならない");
+
+	// 4つとも使う
+	select(L"障害物::数", 4);
+	for (int k = 1; k <= 4; k++) {
+		const std::wstring name = L"障害物" + std::to_wstring(k);
+		select(name + L"::種類", 1);
+		track(name + L"::大きさ")->value = 30.0;
+		track(name + L"::X")->value = -75.0 + 30.0 * k;
+	}
+	const auto four = finish(kFrame, fluid);
+	check(g_anchors.size() == 2 + 4 && at(four, -45, 0) == 0.0f && at(four, 45, 0) == 0.0f && four == fresh(kFrame), "障害物4つ");
+
+	select(L"障害物::数", 0);
+	g_objects.clear();
+	check(finish(kFrame, fluid) == plain, "数を0に戻せば、元の絵");
+	preroll->value = before_preroll;
 }
 
 // 作り直した絵を捨てたあとで本物が描かれても、前と同じ結果になる
@@ -894,7 +1006,7 @@ void test_past(void* fluid) {
 	check(logged({ "事前計算が終わった", "120 フレーム" }) && g_redraws > before, "終わったら描き直す");
 	check(finish(kFrame, fluid) == played, "事前計算のあとは、どこから見ても正しい絵");
 	g_clear_cache(&g_edit);
-	check(logged({ "発生源の絵", "残した" }) && finish(kFrame, fluid) == played, "キャッシュを消しても、記録した絵は残る");
+	check(logged({ "別のレイヤーの絵", "残した" }) && finish(kFrame, fluid) == played, "キャッシュを消しても、記録した絵は残る");
 
 	// 記録した絵と違う物が描かれたら、前の絵は使わない
 	g_brightness = 128;
@@ -1095,6 +1207,7 @@ bool run(const wchar_t* path, const std::wstring& name) {
 	test(L"moves", test_moves, EDIT_HANDLE::EDIT_STATE_SAVE);
 	test(L"wait", test_wait, EDIT_HANDLE::EDIT_STATE_EDIT);
 	test(L"layers", test_layers, EDIT_HANDLE::EDIT_STATE_EDIT);
+	test(L"obstacles", test_obstacles, EDIT_HANDLE::EDIT_STATE_EDIT);
 	test(L"remade", test_remade, EDIT_HANDLE::EDIT_STATE_EDIT);
 	test(L"groups", test_groups, EDIT_HANDLE::EDIT_STATE_EDIT);
 	test(L"past", test_past, EDIT_HANDLE::EDIT_STATE_EDIT);

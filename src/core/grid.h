@@ -19,6 +19,7 @@ struct Grid {
 	double texel_x = 0.0, texel_y = 0.0;  // 煙の画像の1画素の大きさ（px）
 	Borders borders;
 	bool tint = false;	// 煙の色の画像も持つか
+	bool solid = false;	 // 障害物があるか
 
 	bool operator==(const Grid&) const = default;
 };
@@ -27,6 +28,7 @@ Grid make_grid(int width, int height, double cell, double texel, const Borders& 
 inline Grid make_grid(const SimSetup& s) {
 	Grid g = make_grid(s.width, s.height, s.cell, s.texel, s.borders);
 	g.tint = s.tint;
+	g.solid = s.solid;
 	return g;
 }
 

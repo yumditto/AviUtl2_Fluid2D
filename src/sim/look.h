@@ -5,7 +5,7 @@
 
 namespace f2d::sim {
 
-enum class View { Velocity = 0, Pressure = 1, Heat = 2, Source = 3, Result = 4 };	 // 3まで：view_cs.hlsl の kind
+enum class View { Velocity = 0, Pressure = 1, Heat = 2, Source = 3, Obstacle = 4, Result = 5 };	 // 4まで：view_cs.hlsl の kind
 
 class Look {
 public:
@@ -13,7 +13,10 @@ public:
 	bool draw(Device& device, Solver& solver, const FluidState& state, View view, const LookParams& params, ID3D11Texture2D* target, std::wstring& error);
 
 private:
-	ComPtr<ID3D11ComputeShader> view_, smoke_;
+	struct Shaders {
+		ComPtr<ID3D11ComputeShader> view, smoke;
+	};
+	Shaders shaders_[2];  // 障害物がないときと、あるとき
 	Device::Texture own_;  // target に直接書けないときだけ使う
 	int generation_ = 0;
 };
