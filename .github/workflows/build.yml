@@ -26,7 +26,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           cmake --build build-tests --config Release
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          ctest --test-dir build-tests -C Release --output-on-failure
+          ctest --test-dir build-tests -C Release --output-on-failure -j 4
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: aviutl2-cli を入れる
@@ -69,8 +69,17 @@ jobs:
           foreach ($f in 'package.ini', 'package.txt', 'Plugin/Fluid2D/Fluid2D.aux2', 'Plugin/Fluid2D/LICENSES.txt') {
             if (-not (Test-Path (Join-Path $out $f))) { Write-Error "$f が入っていません"; exit 1 }
           }
-          build-tests/tests/Release/f2d_smoke.exe (Join-Path $out 'Plugin/Fluid2D/Fluid2D.aux2') --log
-          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $exe = Resolve-Path build-tests/tests/Release/f2d_smoke.exe
+          $dll = Join-Path $out 'Plugin/Fluid2D/Fluid2D.aux2'
+          $bad = 'play', 'sources', 'moves', 'layers', 'past', 'times' | ForEach-Object -ThrottleLimit 4 -Parallel {
+            $log = & $using:exe $using:dll $_ --log
+            $code = $LASTEXITCODE
+            Write-Host "== $_ ($code)`n$($log -join "`n")"
+            if ($code -ne 0) { $_ }
+          }
+          # 時間を測るので、ほかと並べない
+          & $exe $dll wait --log
+          if ($LASTEXITCODE -ne 0 -or $bad) { exit 1 }
 
       - uses: actions/upload-artifact@v7
         with:

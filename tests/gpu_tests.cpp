@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "core/half.h"
 #include "sim/look.h"
 #include "sim/pool.h"
 #include "sim/readback.h"
@@ -887,6 +888,163 @@ void test_emission(ID3D11Device* d3d) {
 	}
 }
 
+// 絵。color は、画素の真ん中の位置（0〜1）から、乗算済みアルファの色を返す
+ComPtr<ID3D11Texture2D> paint(Device& device, UINT width, UINT height, const std::function<std::array<float, 4>(double, double)>& color) {
+	const auto t = create_image(device.device(), width, height, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
+	std::vector<uint16_t> pixels;
+	for (UINT y = 0; y < height; y++)
+		for (UINT x = 0; x < width; x++)
+			for (const float v : color((x + 0.5) / width, (y + 0.5) / height)) pixels.push_back(float_to_half(v));
+	device.context()->UpdateSubresource(t.Get(), 0, nullptr, pixels.data(), width * 8, 0);
+	return t;
+}
+
+// 別のレイヤーの絵を出す発生源
+Record layer_record(uint64_t picture) {
+	Record r = small_record();
+	auto& s = r.frames[0].sources[0];
+	s.kind = SourceKind::Layer;
+	s.picture = picture;
+	s.body = 1;
+	s.x = 10.3f, s.y = -20.6f, s.width = s.height = 1.0f;
+	s.heat = s.speed = s.noise = s.blur = 0.0f;
+	return r;
+}
+
+// 絵の形・位置・拡大率・角度・色
+void test_layers(ID3D11Device* d3d) {
+	Device device;
+	std::wstring error;
+	CHECK(device.attach(d3d, error));
+	const StateScope scope(device);
+	Pictures pictures;
+	// 4つに分けて、左上から 1、3/4、1/2、1/4
+	const auto level = [](double x, double y) { return 1.0 - (x > 0.5 ? 0.25 : 0.0) - (y > 0.5 ? 0.5 : 0.0); };
+	const auto image = paint(device, 60, 40, [&](double x, double y) {
+		const float a = static_cast<float>(level(x, y));
+		return std::array<float, 4>{ a, a * 0.5f, 0.0f, a };
+	});
+	for (const Channel c : { Channel::Alpha, Channel::Luma, Channel::Color }) CHECK(ok(pictures.add(device, 1 + static_cast<uint64_t>(c), image.Get(), c, 1.0, -1, error), error));
+	const struct {
+		const char* name;
+		float scale_x, scale_y, angle, blur;
+		Channel channel;
+	} cases[] = { { "等倍", 1.0f, 1.0f, 0.0f, 0.0f, Channel::Alpha }, { "拡大と回転", 2.5f, 1.8f, 30.0f, 0.0f, Channel::Alpha }, { "裏返しと縮小", -1.0f, 0.7f, -100.0f, 0.0f, Channel::Alpha },
+				  { "ぼかし", 2.0f, 2.0f, 30.0f, 10.0f, Channel::Alpha },  { "輝度", 2.0f, 2.0f, 0.0f, 0.0f, Channel::Luma },	   { "色", 2.0f, 2.0f, 30.0f, 0.0f, Channel::Color } };
+	for (const auto& c : cases) {
+		Record r = layer_record(1 + static_cast<uint64_t>(c.channel));
+		r.setup.tint = c.channel == Channel::Color;
+		auto& s = r.frames[0].sources[0];
+		s.channel = c.channel;
+		s.width = c.scale_x, s.height = c.scale_y, s.angle = c.angle, s.blur = c.blur;
+		Simulation simulation;
+		CHECK(ok(simulation.advance(device, std::make_shared<Record>(r), 1, {}, error, Simulation::kNoLimit, &pictures), error) && simulation.done());
+		const Pixels p = read(device, simulation.state().smoke);
+		Pixels tint;
+		if (r.setup.tint) tint = read(device, simulation.state().tint);
+		const Grid& g = simulation.solver().grid();
+		const double turn = c.angle * 3.14159265358979 / 180.0, half_x = 30.0 * std::abs(c.scale_x), half_y = 20.0 * std::abs(c.scale_y), clear = c.blur + 1.5;	 // 境目に近い所は比べない
+		const double strength = c.channel == Channel::Luma ? 0.299 + 0.587 * 0.5 : 1.0;
+		double most = 0.0, most_tint = 0.0, sum = 0.0;
+		int compared = 0;
+		for (UINT y = 0; y < p.height; y++) {
+			for (UINT x = 0; x < p.width; x++) {
+				const double px = (x + 0.5) * g.texel_x - g.left * g.cell_x - 160.0 - 10.3, py = (y + 0.5) * g.texel_y - g.top * g.cell_y - 120.0 + 20.6;
+				const double qx = px * std::cos(turn) + py * std::sin(turn), qy = py * std::cos(turn) - px * std::sin(turn);
+				const double away = std::max(std::abs(qx) - half_x, std::abs(qy) - half_y);
+				sum += p.at(x, y);
+				if (std::abs(away) < clear || (away < 0.0 && std::min(std::abs(qx), std::abs(qy)) < clear)) continue;
+				const double right = away > 0.0 ? 0.0 : level(qx * (c.scale_x > 0.0f ? 1.0 : -1.0) > 0.0 ? 1.0 : 0.0, qy > 0.0 ? 1.0 : 0.0) * strength;
+				most = std::max(most, std::abs(p.at(x, y) - right));
+				compared++;
+				if (r.setup.tint) most_tint = std::max({ most_tint, std::abs(tint.at(x, y, 0) - right), std::abs(tint.at(x, y, 1) - right * 0.5), std::abs(static_cast<double>(tint.at(x, y, 2))) });
+			}
+		}
+		const double total = half_x * half_y * 4.0 * 0.625 * strength;
+		std::printf("絵（%s）：形との差の最大 %.4f（色は %.4f、%d 画素）、煙の量 %.0f（絵の面積から %.0f）\n", c.name, most, most_tint, compared, sum, total);
+		CHECK(most < 0.01 && most_tint < 0.01 && compared > 1000 && std::abs(sum / total - 1.0) < 0.03);
+	}
+}
+
+// 動く絵：足りなければ手前で止まり、用意すれば続きから進む。どの順でも同じ結果になる
+void test_pictures(ID3D11Device* d3d) {
+	Device device;
+	std::wstring error;
+	CHECK(device.attach(d3d, error));
+	const StateScope scope(device);
+	constexpr int kLast = 30;
+	const auto image = [&](int frame, float bright = 1.0f) {
+		return paint(device, 50, 50, [&](double x, double y) {
+			const float a = std::hypot(x - 0.5, y - 0.5) < 0.1 + 0.012 * frame ? 1.0f : 0.0f;
+			return std::array<float, 4>{ a * bright, a * static_cast<float>(x), a * static_cast<float>(frame) / kLast, a };
+		});
+	};
+	const auto id_of = [](int frame) { return static_cast<uint64_t>(100 + frame); };
+	Record r = layer_record(0);
+	r.setup.tint = true;
+	auto& first = r.frames[0].sources[0];
+	first.channel = Channel::Color;
+	first.heat = 1.0f, first.speed = 100.0f, first.noise = 0.5f, first.blur = 5.0f;
+	r.frames.resize(kLast + 1, r.frames[0]);
+	for (int i = 0; i <= kLast; i++) {
+		auto& s = r.frames[static_cast<size_t>(i)].sources[0];
+		s.picture = id_of(i);
+		s.x = static_cast<float>(i) * 3.0f - 60.0f;
+		s.angle = static_cast<float>(i) * 2.0f;
+	}
+	r.link_motion();
+	const auto record = std::make_shared<const Record>(r);
+	const auto save_all = [&](const Simulation& s) {
+		auto v = save(device, s);
+		const auto tint = read(device, s.state().tint).values;
+		v.smoke.insert(v.smoke.end(), tint.begin(), tint.end());
+		return v;
+	};
+	Pictures all;
+	for (int i = 0; i <= kLast; i++) CHECK(ok(all.add(device, id_of(i), image(i).Get(), Channel::Color, 1.0, i, error), error));
+	Simulation straight;
+	CHECK(ok(straight.advance(device, record, kLast, {}, error, Simulation::kNoLimit, &all), error) && straight.done() && !straight.lacks());
+	const Saved right = save_all(straight);
+
+	// 1枚ずつ足す
+	Pictures some;
+	Simulation s;
+	int lacked = 0;
+	for (; lacked <= kLast; lacked++) {
+		CHECK(ok(s.advance(device, record, kLast, {}, error, Simulation::kNoLimit, &some), error));
+		if (!s.lacks()) break;
+		CHECK(*s.lacks() == lacked + 1 && !s.done());
+		CHECK(ok(some.add(device, id_of(*s.lacks()), image(*s.lacks()).Get(), Channel::Color, 1.0, *s.lacks(), error), error));
+	}
+	CHECK(lacked == kLast && s.computed() == kLast && save_all(s) == right);
+	// 状態を捨てて、途中・戻り・終わりの順に
+	const CacheLimits few{ 7, 0.0, 1e9 };
+	for (const int frame : { 12, 4, kLast }) CHECK(ok(s.advance(device, record, frame, few, error, Simulation::kNoLimit, &all), error) && s.done());
+	CHECK(save_all(s) == right && all_same(device, s, 1));
+	// 物が替わったのに絵がなければ、足りないとみなす
+	Record none = r;
+	for (auto& f : none.frames) f.sources[0].picture = 0;
+	CHECK(ok(s.advance(device, std::make_shared<Record>(none), 5, {}, error, Simulation::kNoLimit, &all), error) && s.lacks() == 1);
+	for (auto& f : none.frames) f.sources[0].body = 0;	// 物がないなら、何も出さないだけ
+	CHECK(ok(s.advance(device, std::make_shared<Record>(none), 5, {}, error, Simulation::kNoLimit, &all), error) && s.done() && smoke_total(read(device, s.state().smoke)) == 0.0);
+
+	// 見比べる
+	all.compare(device, id_of(9), image(9).Get());
+	all.compare(device, id_of(9), image(9, 0.9f).Get());
+	all.compare(device, id_of(9), image(10).Get());
+	const auto answers = all.collect(device, true);
+	CHECK(answers.size() == 3 && answers[0].same && !answers[1].same && !answers[2].same && answers[0].id == id_of(9));
+	// 上限を超えたら、drop_first の小さい順に捨てる。使ったばかりの物は残す
+	const double one = all.bytes() / static_cast<double>(all.count());
+	all.set_limit(one * 20.5);
+	for (int i = 20; i <= kLast; i++) CHECK(all.keep(id_of(i)));
+	CHECK(all.keep(id_of(0)) && !all.keep(999));
+	CHECK(ok(all.add(device, 999, image(3).Get(), Channel::Color, 1.0, -1, error), error));
+	CHECK(all.count() == 20 && all.has(999) && all.has(id_of(0)) && !all.has(id_of(1)) && all.has(id_of(kLast)));
+	all.set_limit(0.0);
+	CHECK(ok(all.add(device, 998, image(3).Get(), Channel::Color, 1.0, -1, error), error) && all.has(998) && all.count() == static_cast<size_t>(Pictures::kKeep));
+}
+
 // 画面の端：壁からは漏れず、つながる端では反対側から出る
 void test_borders(ID3D11Device* d3d) {
 	Device device;
@@ -1027,9 +1185,10 @@ int main(int argc, char** argv) {
 				  { "cache", test_cache },		 { "change", test_change },		{ "fingerprint", test_fingerprint }, { "wait", test_wait }, { "pool", test_pool }, { "shortage", test_shortage },
 				  { "extreme", test_extreme }, { "long", test_long },	 { "smoke", test_smoke }, { "look", test_look },   { "device", test_device },
 				  { "order_busy", test_order_busy }, { "extreme_closed", test_extreme_closed }, { "long_closed", test_long_closed },
-				  { "shapes", test_shapes }, { "emission", test_emission }, { "borders", test_borders }, { "drag", test_drag } };
+				  { "shapes", test_shapes }, { "emission", test_emission }, { "borders", test_borders }, { "drag", test_drag },
+				  { "layers", test_layers }, { "pictures", test_pictures } };
 	for (const auto& t : tests)
 		if (argc < 2 || std::any_of(argv + 1, argv + argc, [&](const char* a) { return std::strcmp(a, t.name) == 0; })) t.run(device.Get());
 	std::printf("%d ok, %d failed\n", g_passed, g_failed);
-	return g_failed == 0 ? 0 : 1;
+	return g_failed == 0 && g_passed > 0 ? 0 : 1;  // 名前の間違いも失敗にする
 }

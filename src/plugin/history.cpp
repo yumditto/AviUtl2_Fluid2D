@@ -24,6 +24,12 @@ struct Track {
 	}
 };
 
+// 発生源にするレイヤーの、0からの番号。なければ -1。自分のレイヤーは使えない
+int source_layer(const ui::SourceItems& items, const OBJECT_INFO& object) {
+	const int layer = static_cast<int>(items.layer->value) - 1;
+	return items.kind->value == ui::kSourceLayer && layer != object.layer && layer != object.effect_layer ? layer : -1;
+}
+
 SourceKind source_kind(int choice) {
 	switch (choice) {
 	case ui::kSourcePoint: return SourceKind::Point;
@@ -31,7 +37,8 @@ SourceKind source_kind(int choice) {
 	case ui::kSourceCircle: return SourceKind::Ring;
 	case ui::kSourceBox: return SourceKind::Box;
 	case ui::kSourceEdge: return SourceKind::Edge;
-	default: return SourceKind::None;  // 「レイヤー」は、まだ動かない
+	case ui::kSourceLayer: return SourceKind::Layer;
+	default: return SourceKind::None;
 	}
 }
 Edge source_edge(int choice) {
@@ -47,7 +54,7 @@ Border border(int choice) { return choice == ui::kBorderWall ? Border::Wall : ch
 
 // 今の選び方で計算に効く項目だけを並べ、選ぶだけの値は base に入れる
 // 使っていない項目（隠れている物）は初期値のままにするので、変えても計算し直さない
-std::vector<Track> used_tracks(FrameParams& base) {
+std::vector<Track> used_tracks(FrameParams& base, const OBJECT_INFO& object) {
 	const auto& ui = ui::fluid();
 	std::vector<Track> list = { { ui.buoyancy, 100.0, &FrameParams::buoyancy }, { ui.cooling, 1.0, &FrameParams::cooling }, { ui.fade, 1.0, &FrameParams::fade } };
 	base = {};
@@ -56,12 +63,13 @@ std::vector<Track> used_tracks(FrameParams& base) {
 		const auto& items = ui.source[k];
 		SourceParams& s = base.sources[static_cast<size_t>(k)];
 		s.kind = source_kind(items.kind->value);
+		if (s.kind == SourceKind::Layer && source_layer(items, object) < 0) s.kind = SourceKind::None;
 		if (s.kind == SourceKind::None) continue;
 		s.timing = source_timing(items.timing->value);
 		const auto add = [&](const FILTER_ITEM_TRACK* item, float SourceParams::*part, double unit = 1.0) { list.push_back({ item, unit, nullptr, k, part }); };
 		if (s.kind == SourceKind::Edge) {
 			s.edge = source_edge(items.edge->value);
-		} else {
+		} else if (s.kind != SourceKind::Layer) {
 			add(items.x, &SourceParams::x);
 			add(items.y, &SourceParams::y);
 		}
@@ -73,7 +81,7 @@ std::vector<Track> used_tracks(FrameParams& base) {
 			add(items.width, &SourceParams::width);
 			add(items.height, &SourceParams::height);
 			add(items.angle, &SourceParams::angle);
-		} else if (s.kind != SourceKind::Edge) {
+		} else if (s.kind != SourceKind::Edge && s.kind != SourceKind::Layer) {
 			add(items.size, &SourceParams::size);
 		}
 		add(items.smoke, &SourceParams::smoke, 100.0);
@@ -154,14 +162,33 @@ SimSetup read_setup(const SCENE_INFO& scene, const Reader& reader, bool saving) 
 	return s;
 }
 
+Channel source_channel(int choice) { return choice == ui::kChannelLuma ? Channel::Luma : choice == ui::kChannelColor ? Channel::Color : Channel::Alpha; }
+
 } // namespace
 
-std::shared_ptr<const Record> History::read(const FILTER_PROC_VIDEO& video, bool saving) {
+std::vector<Layers::Use> used_layers(const FILTER_PROC_VIDEO& video) {
+	const auto& ui = ui::fluid();
+	const Reader reader(video);
+	std::vector<Layers::Use> uses;
+	for (int k = 0; k < std::min(ui.source_count->value, kMaxSources); k++) {
+		const auto& items = ui.source[k];
+		const int layer = source_layer(items, *video.object);
+		if (layer < 0) continue;
+		// ぼかすなら、粗い絵で足りる（sim/pictures.cpp の Stamp と同じ割合）
+		const bool steady = !Reader::moves(reader.text(items.blur));
+		uses.push_back({ k, layer, source_channel(items.channel->value), steady ? std::max(items.blur->value / 8.0, 1.0) : 1.0 });
+	}
+	return uses;
+}
+
+std::shared_ptr<const Record> History::read(const FILTER_PROC_VIDEO& video, bool saving, const Layers& layers) {
 	const std::lock_guard lock(mutex_);
 	const Reader reader(video);
-	const SimSetup setup = read_setup(*video.scene, reader, saving);
+	const std::vector<Layers::Use> uses = used_layers(video);
+	SimSetup setup = read_setup(*video.scene, reader, saving);
+	setup.tint = std::any_of(uses.begin(), uses.end(), [](const Layers::Use& u) { return u.channel == Channel::Color; });
 	FrameParams base;
-	const std::vector<Track> tracks = used_tracks(base);
+	const std::vector<Track> tracks = used_tracks(base, *video.object);
 	std::string text = reader.sections();
 	for (const auto& source : base.sources)
 		text += "|" + std::to_string(static_cast<int>(source.kind)) + "," + std::to_string(static_cast<int>(source.edge)) + "," + std::to_string(static_cast<int>(source.timing));
@@ -190,7 +217,7 @@ std::shared_ptr<const Record> History::read(const FILTER_PROC_VIDEO& video, bool
 		};
 		bool unchanged = same(video.object->frame);
 		for (int i = 0; i < kSamples && unchanged && !moving.empty(); i++) unchanged = same((reader.count() - 1) * i / (kSamples - 1));
-		if (unchanged) return record_;
+		if (unchanged) return add_layers(layers, uses, reader.count());
 	}
 	auto record = std::make_shared<Record>();
 	record->setup = setup;
@@ -205,7 +232,21 @@ std::shared_ptr<const Record> History::read(const FILTER_PROC_VIDEO& video, bool
 	}
 	record_ = std::move(record);
 	text_ = std::move(text);
-	return record_;
+	return add_layers(layers, uses, reader.count());
+}
+
+std::shared_ptr<const Record> History::add_layers(const Layers& layers, const std::vector<Layers::Use>& uses, int count) {
+	if (uses.empty()) return record_;
+	if (full_ && full_from_ == record_ && revision_ == layers.revision()) return full_;
+	auto record = std::make_shared<Record>(*record_);
+	record->frames.resize(static_cast<size_t>(count), record->frames.back());
+	layers.fill(record->frames);
+	record->link_motion();
+	record->shorten();
+	full_ = std::move(record);
+	full_from_ = record_;
+	revision_ = layers.revision();
+	return full_;
 }
 
 } // namespace f2d

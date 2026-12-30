@@ -3,6 +3,7 @@
 #include <atomic>
 
 #include "host.h"
+#include "message_window.h"
 
 namespace f2d::redraw {
 
@@ -32,22 +33,10 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
 	}
 }
 
-HINSTANCE this_dll() {
-	HMODULE dll = nullptr;
-	GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&window_proc), &dll);
-	return dll;
-}
-
 } // namespace
 
 void start() {
-	if (g_window) return;
-	WNDCLASSW c{};
-	c.lpfnWndProc = window_proc;
-	c.hInstance = this_dll();
-	c.lpszClassName = kClass;
-	RegisterClassW(&c);
-	g_window = CreateWindowExW(0, kClass, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, c.hInstance, nullptr);
+	if (!g_window) g_window = create_message_window(kClass, window_proc);
 }
 
 void ask() {
@@ -55,8 +44,7 @@ void ask() {
 }
 
 void stop() {
-	if (const HWND window = g_window.exchange(nullptr)) DestroyWindow(window);
-	UnregisterClassW(kClass, this_dll());
+	destroy_message_window(g_window.exchange(nullptr), kClass);
 }
 
 } // namespace f2d::redraw

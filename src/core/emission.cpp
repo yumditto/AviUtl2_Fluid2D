@@ -16,7 +16,7 @@ constexpr double kNoiseSpeed = 2.0;	 // ムラの模様が、1秒に何回入れ
 constexpr float kFar = 1e6f;		 // 画面の外の、十分に遠い所（px）
 
 // 放射：縁から外へ radial の速さで吹き出すには、1秒にどれだけ膨らめばよいか（縁の長さ ÷ 面積）
-float expansion(const SourceParams& s, float thinnest) {
+float expansion(const SourceParams& s, const LayerSize& layer, float thinnest) {
 	const float thick = std::max({ s.size, s.blur, thinnest }), band = std::max(s.blur, thinnest);
 	switch (s.kind) {
 	case SourceKind::Point: return s.radial * 4.0f / thick;
@@ -24,6 +24,7 @@ float expansion(const SourceParams& s, float thinnest) {
 	case SourceKind::Ring: return s.radial / band;	// 内側へは行き場がないので、外へだけ吹き出す
 	case SourceKind::Box: return s.radial * (2.0f / std::max(s.width, band) + 2.0f / std::max(s.height, band));
 	case SourceKind::Edge: return s.radial * 2.0f / band;
+	case SourceKind::Layer: return s.radial * (2.0f / std::max(layer.width, band) + 2.0f / std::max(layer.height, band));	 // 絵を囲む四角とみなす
 	default: return 0.0f;
 	}
 }
@@ -49,7 +50,12 @@ bool emits(const SourceParams& s, double from, double to) {
 	}
 }
 
-Emitters make_emitters(const SimSetup& setup, const Grid& grid, const FrameParams& params, int frame, int step) {
+bool emits(const SimSetup& setup, const SourceParams& s, int frame) {
+	const double time = make_stepping(setup).frame_time;
+	return s.kind != SourceKind::None && emits(s, (frame - 1) * time, frame * time);
+}
+
+Emitters make_emitters(const SimSetup& setup, const Grid& grid, const FrameParams& params, int frame, int step, const LayerSizes& layers) {
 	const Stepping t = make_stepping(setup, params);
 	const double to = (frame - 1) * t.frame_time + (step + 1) * t.dt, from = to - t.dt;
 	const float width = static_cast<float>(setup.width), height = static_cast<float>(setup.height);
@@ -59,7 +65,9 @@ Emitters make_emitters(const SimSetup& setup, const Grid& grid, const FrameParam
 	Emitters out;
 	for (size_t k = 0; k < kMaxSources; k++) {
 		const SourceParams& s = params.sources[k];
-		if (s.kind == SourceKind::None) continue;
+		const bool layer = s.kind == SourceKind::Layer;
+		const LayerSize& size = layers[k];
+		if (s.kind == SourceKind::None || (layer && size.half_x <= 0.0f)) continue;
 		Emitter& e = out[k];
 		e.kind = static_cast<int>(s.kind);
 		e.active = emits(s, from, to) ? 1.0f : 0.0f;
@@ -88,14 +96,17 @@ Emitters make_emitters(const SimSetup& setup, const Grid& grid, const FrameParam
 			e.by0 = e.ay0;
 		}
 		if (s.kind == SourceKind::Box) reach = std::hypot(s.width, s.height) * 0.5f + s.blur * 0.5f;
+		if (layer) reach = std::hypot(size.half_x, size.half_y);
 		reach += cell * 2.0f;  // 細い発生源は、升目の大きさまで太くするため
 		e.left = std::min({ e.ax, e.bx, e.ax0, e.bx0 }) - reach;
 		e.right = std::max({ e.ax, e.bx, e.ax0, e.bx0 }) + reach;
 		e.top = std::min({ e.ay, e.by, e.ay0, e.by0 }) - reach;
 		e.bottom = std::max({ e.ay, e.by, e.ay0, e.by0 }) + reach;
-		if (s.kind == SourceKind::Box) {
-			e.bx = s.width * 0.5f;
-			e.by = s.height * 0.5f;
+		if (layer) e.radius = size.color ? 1.0f : 0.0f;
+		if (s.kind == SourceKind::Box || layer) {
+			// 絵は、裏返しなら、大きさもマイナスにする
+			e.bx = layer ? std::copysign(size.half_x, s.width) : s.width * 0.5f;
+			e.by = layer ? std::copysign(size.half_y, s.height) : s.height * 0.5f;
 			e.angle = (s.angle - s.dangle * left1) * kRadian;
 			e.angle0 = (s.angle - s.dangle * left0) * kRadian;
 			e.spin = s.dangle * kRadian * per_second * s.inherit;
@@ -146,7 +157,7 @@ Emitters make_emitters(const SimSetup& setup, const Grid& grid, const FrameParam
 		}
 		e.smoke = s.smoke;
 		e.heat = s.heat;
-		e.expand = expansion(s, cell);
+		e.expand = expansion(s, size, cell);
 		e.noise = s.noise;
 		e.noise_scale = 1.0f / std::max(s.noise_size, 1.0f);
 		// 始まる前の計算の長さによらず、フレームの番号だけで決まる

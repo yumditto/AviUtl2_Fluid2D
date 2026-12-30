@@ -13,6 +13,11 @@ size_t count_in(double bytes, size_t size) { return static_cast<size_t>(std::max
 
 constexpr int kFirst = std::numeric_limits<int>::min();	 // 始まる前も入れた、全部のフレーム
 
+// このフレームで出す発生源の絵が、まだ用意できていないか
+bool missing(const SimSetup& setup, const FrameParams& p, int frame, const Pictures* pictures) {
+	return pictures && std::any_of(p.sources.begin(), p.sources.end(), [&](const SourceParams& s) { return s.kind == SourceKind::Layer && s.body && !pictures->has(s.picture) && emits(setup, s, frame); });
+}
+
 } // namespace
 
 // 設定の記録を受け取り、変わったフレームから後ろの状態を捨てる
@@ -76,18 +81,23 @@ void Simulation::keep_in_memory(Device& device, int frame) {
 	states_.put_memory(frame, std::move(state));
 }
 
-bool Simulation::advance(Device& device, std::shared_ptr<const Record> record, int frame, const CacheLimits& limits, std::wstring& error, double seconds) {
+bool Simulation::advance(Device& device, std::shared_ptr<const Record> record, int frame, const CacheLimits& limits, std::wstring& error, double seconds, Pictures* pictures) {
 	const auto begin = std::chrono::steady_clock::now();
 	const auto late = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count() >= seconds; };
 	if (!accept(device, std::move(record), error)) return false;
 	const size_t size = FluidState::bytes(solver_->grid());
 	const int target = std::max(frame, 0);
 	states_.set_limits(limits.interval, count_in(limits.vram, size), count_in(limits.memory, size), target);
+	lacks_.reset();
 	int at = 0;
 	if (!start_from(device, target, at, error)) return false;
 	for (const int from = at; at < target && (at == from || !late());) {
+		if (missing(record_->setup, record_->at(at + 1), at + 1, pictures)) {
+			lacks_ = at + 1;
+			break;
+		}
 		FluidState next;
-		if (!take_vram(device, target, at, next, error) || !solver_->use(device, record_->setup, record_->at(at + 1), at + 1, error)) return false;
+		if (!take_vram(device, target, at, next, error) || !solver_->use(device, record_->setup, record_->at(at + 1), at + 1, pictures, error)) return false;
 		clock_.begin(device);
 		solver_->step_frame(device, states_.vram().at(at), next);
 		clock_.end(device);
@@ -101,7 +111,7 @@ bool Simulation::advance(Device& device, std::shared_ptr<const Record> record, i
 	}
 	frame_ = at;
 	target_ = target;
-	return solver_->use(device, record_->setup, record_->at(at), at, error);	 // 確認表示の圧力も、このフレームの値で計算する
+	return solver_->use(device, record_->setup, record_->at(at), at, pictures, error);	 // 確認表示の圧力も、このフレームの値で計算する
 }
 
 } // namespace f2d::sim

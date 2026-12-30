@@ -9,6 +9,8 @@ FILTER_PLUGIN_TABLE* fluidize_table();	// 流体化（フィルタ効果・フ�
 
 // 「流体」が残している計算の途中を捨てる。そのエフェクトがなければ false
 bool clear_fluid(int64_t effect_id);
+// そのIDの「流体」があるか
+bool is_fluid(int64_t effect_id);
 void clear_all_fluids();
 
 } // namespace f2d

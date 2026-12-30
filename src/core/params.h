@@ -2,6 +2,7 @@
 // 位置と長さは画面の px（右と下がプラス、原点は画面の真ん中）。角度は度（0が右、90が下）
 #pragma once
 #include <array>
+#include <cstdint>
 
 namespace f2d {
 
@@ -24,23 +25,28 @@ struct SimSetup {
 	int substeps = 0;				  // 1フレームを何回に分けるか。0は自動
 	double preroll = 1.0;			  // 始まる前に計算しておく秒数
 	Borders borders;
+	bool tint = false;				  // 絵の色を使う発生源があるか（煙の色の画像を、状態に足す）
 
 	bool operator==(const SimSetup&) const = default;
 };
 
-enum class SourceKind { None = 0, Point, Line, Ring, Box, Edge };  // sources.hlsli と同じ値
+enum class SourceKind { None = 0, Point, Line, Ring, Box, Edge, Layer };  // sources.hlsli と同じ値
 enum class Edge { Bottom = 0, Top, Left, Right };
 enum class Timing { Always = 0, Once, Interval };  // 出し続ける、最初だけ、一定間隔
+enum class Channel { Alpha = 0, Luma, Color };	  // 絵の、どの値を使うか
 
 // 発生源。フレームごとに持つので、float で小さくする
 struct SourceParams {
 	SourceKind kind = SourceKind::None;
 	Edge edge = Edge::Bottom;		 // Edge だけ
 	Timing timing = Timing::Always;
+	Channel channel = Channel::Alpha;  // Layer だけ
+	uint64_t picture = 0;			   // Layer の絵の番号（中身で決まる。sim/pictures.h）。0なら、絵がない
+	int body = 0;					   // どの物か。変わったら、前のフレームから動いたとはみなさない
 	float x = 0.0f, y = 300.0f;
 	float x2 = 200.0f, y2 = 300.0f;	 // Line の終点
 	float size = 40.0f;				 // 直径。Line は太さ
-	float width = 200.0f, height = 40.0f, angle = 0.0f;	 // Box だけ
+	float width = 200.0f, height = 40.0f, angle = 0.0f;	 // Box だけ。Layer では、幅と高さは拡大率（1 = 等倍。マイナスは裏返し）
 	float blur = 20.0f;
 	float smoke = 1.0f, heat = 1.0f;  // 1 = 100%
 	float speed = 60.0f;			  // 勢い（px/秒）
@@ -71,7 +77,7 @@ struct LookParams {
 	struct Color {
 		float r = 1.0f, g = 1.0f, b = 1.0f;
 	};
-	std::array<Color, kMaxSources> colors;	// 発生源ごとの色
+	std::array<Color, kMaxSources> colors;	// 発生源ごとの色。絵の色を使う発生源では使わない
 	double density = 1.0;					// 濃さ（1 = 100%）
 };
 

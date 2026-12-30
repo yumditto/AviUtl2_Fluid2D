@@ -39,7 +39,10 @@ float3 heat_color(float h) { return saturate(soft(h, 0.5) * 1.5 * float3(3.0, 3.
 // 出している所を、発生源の色で。黒い色でも形が分かるように、少し明るくする
 float3 source_color(float2 p) {
 	float3 sum = 0.0;
-	for (uint k = 0; k < 4; k++) sum += mask_at(k, p, 1.0) * lerp(1.0, colors[k].rgb, 0.8);
+	for (uint k = 0; k < 4; k++) {
+		const float4 v = emitted_at(k, p, 1.0, 0.0);
+		sum += sources[k].kind == kLayer && sources[k].radius > 0.0 ? lerp(v.a, v.rgb, 0.8) : v.a * lerp(1.0, colors[k].rgb, 0.8);
+	}
 	return saturate(sum);
 }
 
