@@ -8,6 +8,7 @@
 
 #include "core/alias.h"
 #include "core/checkpoint.h"
+#include "core/emission.h"
 #include "core/grid.h"
 #include "core/half.h"
 #include "core/record.h"
@@ -78,6 +79,139 @@ void test_grid() {
 	}
 }
 
+// 端の扱いごとの升目。閉じた向きは画面にぴったり合い、流れ出る側にだけ余分が付く
+void test_borders() {
+	using namespace f2d;
+	constexpr Border all[] = { Border::Open, Border::Wall, Border::Loop };
+	for (const int w : { 1, 37, 640, 1920, 3840 }) {
+		for (const int h : { 20, 1080, 2160 }) {
+			for (const double cell : { 0.5, 2.0, 4.0 }) {
+				for (int i = 0; i < 81; i++) {
+					const Borders asked{ all[i % 3], all[i / 3 % 3], all[i / 9 % 3], all[i / 27] };
+					const Grid g = make_grid(w, h, cell, 1.0, asked);
+					const Borders& b = g.borders;
+					const int step = 1 << (g.levels - 1);
+					bool good = g.nx > 0 && g.ny > 0 && g.nx % step == 0 && g.ny % step == 0 && g.nx / step <= Grid::kCoarsest && g.ny / step <= Grid::kCoarsest;
+					const auto axis = [&](Border low, Border high, Border was_low, Border was_high, int n, double real, double origin, double size, int pixels, double texel) {
+						const bool loop = was_low == Border::Loop || was_high == Border::Loop;
+						good = good && low == (loop ? Border::Loop : was_low) && high == (loop ? Border::Loop : was_high);
+						good = good && std::abs(pixels * texel - n * real) < 1e-6;
+						const double before = origin * real, after = n * real - before - size;	// 画面の外の広さ（px）
+						good = good && (low == Border::Open ? before >= Grid::kMargin * cell - 1e-6 : std::abs(before) < 1e-6);
+						good = good && (high == Border::Open ? after >= Grid::kMargin * cell - cell : std::abs(after) < 1e-6);
+						const bool closed = low != Border::Open && high != Border::Open;
+						good = good && (closed ? real <= cell + 1e-9 : real == cell) && (!loop || n / step % 2 == 0);
+					};
+					axis(b.left, b.right, asked.left, asked.right, g.nx, g.cell_x, g.left, w, g.smoke_x, g.texel_x);
+					axis(b.top, b.bottom, asked.top, asked.bottom, g.ny, g.cell_y, g.top, h, g.smoke_y, g.texel_y);
+					if (!good) std::fprintf(stderr, "%dx%d 升目%.1f 端%d：%dx%d %d段\n", w, h, cell, i, g.nx, g.ny, g.levels);
+					CHECK(good);
+				}
+			}
+		}
+	}
+	const Grid closed = make_grid(1920, 1080, 2.0, 1.0, { Border::Wall, Border::Wall, Border::Wall, Border::Wall });
+	CHECK(closed.nx == 960 && closed.ny == 544 && closed.cell_x == 2.0 && closed.cell_y > 1.98);
+}
+
+// 発生源が出す時間
+void test_emits() {
+	using namespace f2d;
+	const auto count = [](const SourceParams& s, int from, int to) {	// 60fps で、出しているフレームの数
+		int n = 0;
+		for (int i = from; i < to; i++) n += emits(s, i / 60.0, (i + 1) / 60.0);
+		return n;
+	};
+	SourceParams s;
+	CHECK(count(s, -60, 600) == 660);  // 始まりから出すなら、始まる前の計算でも出す
+	s.end = 2.0f;
+	CHECK(count(s, -60, 600) == 60 + 120);
+	s.start = 1.0f;
+	CHECK(count(s, -60, 59) == 0 && count(s, -60, 600) == 61);
+	s = {};
+	s.timing = Timing::Once;
+	s.length = 0.1f;
+	s.end = 0.01f;	// 「最初だけ」には効かない
+	CHECK(count(s, -60, -1) == 0 && count(s, -60, 600) == 7);
+	s.length = 0.0f;
+	CHECK(count(s, -60, 600) == 1);	 // 長さが0でも、1回は出す
+	s.start = 0.5f;
+	CHECK(count(s, -60, 29) == 0 && count(s, -60, 600) == 1);
+	s = {};
+	s.timing = Timing::Interval;
+	s.interval = 0.5f;
+	s.length = 0.05f;
+	const int once = count(s, 10, 40);
+	CHECK(once >= 3 && once <= 5 && count(s, 10, 310) == once * 10 && count(s, -50, -20) == once);
+	s.start = 1.0f;
+	s.end = 2.0f;
+	CHECK(count(s, -60, 59) == 0 && count(s, -60, 600) == once * 2);
+	s.length = 9.0f;  // 間隔より長ければ、出し続ける
+	s.end = 0.0f;
+	CHECK(count(s, 60, 600) == 540);
+}
+
+// 発生源の動きの記録と、1回ごとの位置
+void test_motion() {
+	using namespace f2d;
+	Record r;
+	r.frames.resize(20);
+	for (size_t i = 0; i < 20; i++) r.frames[i].sources[0].x = i < 10 ? static_cast<float>(i) * 30.0f : 270.0f + (i >= 15 ? 400.0f : 0.0f);
+	r.link_motion();
+	CHECK(r.frames[0].sources[0].dx == 0.0f && r.frames[1].sources[0].dx == 30.0f && r.frames[9].sources[0].dx == 30.0f && r.frames[10].sources[0].dx == 0.0f);
+	CHECK(r.frames[15].sources[0].dx == 0.0f && r.frames[15].sources[0].x == 670.0f);	// 飛び移った
+	// だんだん速くなる動きは、飛び移りではない
+	Record ease;
+	ease.frames.resize(20);
+	for (size_t i = 0; i < 20; i++) ease.frames[i].sources[0].y = static_cast<float>(i * i * i);
+	ease.link_motion();
+	bool all = true;
+	for (size_t i = 1; i < 20; i++) all = all && ease.frames[i].sources[0].dy == static_cast<float>(i * i * i - (i - 1) * (i - 1) * (i - 1));
+	CHECK(all);
+	// 後ろだけを変えたら、前は同じまま
+	Record other = r;
+	for (size_t i = 5; i < 20; i++) other.frames[i].sources[0].x += 10.0f;
+	other.link_motion();
+	CHECK(first_change(r, other) == 5);
+
+	// 1フレームの中を分けた位置は、前のフレームの位置から今の位置まで続く
+	SimSetup setup;
+	setup.rate = 30;
+	setup.substeps = 3;
+	const Grid g = make_grid(setup);
+	const FrameParams& p = r.frames[5];
+	float at = 960.0f + 120.0f;
+	for (int step = 0; step < 3; step++) {
+		const Emitter e = make_emitters(setup, g, p, 5, step)[0];
+		CHECK(std::abs(e.ax0 - at) < 1e-3f && std::abs(e.ax - (at + 10.0f)) < 1e-3f && e.move_ax == 900.0f);
+		CHECK(e.left < e.ax0 - e.radius && e.right > e.ax + e.radius && e.active == 1.0f);
+		at = e.ax;
+	}
+	CHECK(std::abs(at - (960.0f + 150.0f)) < 1e-3f);
+	// 分け方が自動なら、速く動くフレームだけ細かくする
+	setup.substeps = 0;
+	FrameParams fast;
+	CHECK(make_stepping(setup, fast).substeps == 2);
+	fast.sources[0].dx = 20.0f;
+	CHECK(make_stepping(setup, fast).substeps == 2);
+	fast.sources[0].dx = -60.0f;
+	CHECK(make_stepping(setup, fast).substeps == 5 && std::abs(make_stepping(setup, fast).dt - 1.0 / 150.0) < 1e-12);
+	fast.sources[0].dx = 1e9f;
+	CHECK(make_stepping(setup, fast).substeps == 8);
+	fast.sources[0].kind = SourceKind::Edge;
+	CHECK(make_stepping(setup, fast).substeps == 2);
+	setup.substeps = 1;
+	fast.sources[0].kind = SourceKind::Point;
+	CHECK(make_stepping(setup, fast).substeps == 1);
+
+	// つながる端では、画面の外へ出た発生源が反対側から出る
+	setup.borders = { Border::Loop, Border::Open, Border::Loop, Border::Open };
+	FrameParams out;
+	out.sources[0].x = 1920.0f * 3 + 100.0f;
+	const Emitter e = make_emitters(setup, make_grid(setup), out, 0, 0)[0];
+	CHECK(std::abs(e.ax - 1060.0f) < 1e-2f && e.left > 0.0f && e.right < 1920.0f);
+}
+
 void test_stepping() {
 	using namespace f2d;
 	const auto substeps = [](int rate, int scale) {
@@ -126,10 +260,10 @@ void test_record() {
 	b.shorten();
 	CHECK(b.frames.size() == 1);
 	b.frames.resize(100);
-	b.frames[40].source.x = 5.0;
+	b.frames[40].sources[0].x = 5.0;
 	CHECK(first_change(a, b) == 40 && first_change(b, a) == 40);
 	b.shorten();
-	CHECK(b.frames.size() == 42 && b.at(40).source.x == 5.0 && b.at(1000).source.x == 0.0 && b.at(-30) == b.frames[0]);
+	CHECK(b.frames.size() == 42 && b.at(40).sources[0].x == 5.0 && b.at(1000).sources[0].x == 0.0 && b.at(-30) == b.frames[0]);
 	b.frames[0].fade = 1.0;
 	CHECK(first_change(a, b) == 0);
 }
@@ -302,6 +436,9 @@ int main() {
 	test_alias();
 	test_log_values();
 	test_grid();
+	test_borders();
+	test_emits();
+	test_motion();
 	test_stepping();
 	test_half();
 	std::printf("%d 件成功、%d 件失敗\n", g_passed, g_failed);

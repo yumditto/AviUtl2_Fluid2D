@@ -8,6 +8,7 @@
 #include <memory>
 #include <string>
 
+#include "anchors.h"
 #include "effects.h"
 #include "f2d_version.h"
 #include "history.h"
@@ -92,11 +93,11 @@ sim::CacheLimits read_limits() {
 
 LookParams read_look() {
 	const auto& ui = ui::fluid();
-	const PIXEL_RGBA c = ui.source[0].color->value.get_color();
 	LookParams p;
-	p.color[0] = c.r / 255.0f;
-	p.color[1] = c.g / 255.0f;
-	p.color[2] = c.b / 255.0f;
+	for (size_t k = 0; k < p.colors.size(); k++) {
+		const PIXEL_RGBA c = ui.source[k].color->value.get_color();
+		p.colors[k] = { c.r / 255.0f, c.g / 255.0f, c.b / 255.0f };
+	}
 	p.density = ui.density->value / 100.0;
 	return p;
 }
@@ -107,6 +108,7 @@ sim::View read_view() {
 	case ui::kViewVelocity: return sim::View::Velocity;
 	case ui::kViewPressure: return sim::View::Pressure;
 	case ui::kViewHeat: return sim::View::Heat;
+	case ui::kViewSource: return sim::View::Source;
 	default: return sim::View::Result;
 	}
 }
@@ -175,6 +177,7 @@ bool draw(FILTER_PROC_VIDEO* video) {
 		video->clear_image_resource(L"object", PIXEL_RGBA(0, 0, 0, 0));
 	}
 	inst->failed = !ok;
+	anchors::place_sources(*video);
 	return true;
 }
 

@@ -6,20 +6,20 @@
 
 cbuffer Step : register(b0) {
 	int2 cells;			// 升目の数
-	float cell;			// 升目1つの大きさ（px）
-	float dt;			// 1回の時間（秒）
+	float2 cell;		// 升目1つの大きさ（px）
 	float2 origin;		// 画面の左上が、升目のどこにあるか
+	float2 texel;		// 煙の画像の1画素の大きさ（px）
+	int2 low, high;		// 端の扱い（左と上、右と下）
+	float2 slope;		// 圧力の差に掛ける数（ふつうは1。升目を縮めた向きだけ、少し大きい）
+	float size;			// 升目の大きさの、頼まれた値（px）
+	float dt;			// 1回の時間（秒）
 	float buoyancy;		// 熱1のときに上へ加速する強さ（px/秒²）
 	float heat_keep;	// 残す熱の割合（冷める）
-	float2 source;		// 発生源の位置（画面の左上からの px）
-	float source_radius;  // px
-	float source_blur;	  // 縁のぼかしの幅（px）
-	float source_heat;
-	float source_smoke;
 	float smoke_keep;	// 残す煙の割合（消える）
-	float texel;		// 煙の画像の1画素の大きさ（px）
+	float unused_step;
 };
 
+static const int kOpen = 0, kWall = 1, kLoop = 2;	// 端の扱い：流れ出る、壁、反対側へつながる
 static const float kMaxSpeed = 20000.0;	 // 流速の上限（px/秒）
 static const float kMaxAmount = 100.0;	 // 熱と煙の上限
 
@@ -34,13 +34,36 @@ float blend(float4 v, float2 f) {
 	return lerp(h.x, h.y, f.y);
 }
 
-// axis（0=x、1=y）の流速の、位置 p のまわりの4つ。計算の範囲の外は、縁の値が続く
+// つながる端で、範囲を1画面分まで出た番号を戻す
+int2 around(int2 i, int2 count) { return low == kLoop ? (i < 0 ? i + count : i >= count ? i - count : i) : i; }
+// 升目か画素の番号を、端の扱いに合わせて直す。壁の外は縁の値が続く。流れ出る端の外はそのまま（読むと0）
+int2 border(int2 i, int2 count) {
+	i = around(i, count);
+	i = low == kWall ? max(i, 0) : i;
+	return high == kWall ? min(i, count - 1) : i;
+}
+// 位置を、端の扱いに合わせて直す。壁より先へは行けない
+float2 inside(float2 p) {
+	const float2 count = float2(cells);
+	p = low == kLoop ? p - count * floor(p / count) : p;
+	p = low == kWall ? max(p, 0.0) : p;
+	return high == kWall ? min(p, count) : p;
+}
+// 辺の番号。つながる端では、いちばん右（下）の辺は、いちばん左（上）と同じ物
+int2 face(int2 c) { return low == kLoop && c == cells ? 0 : c; }
+// 壁の上の辺を、横切る流速は0
+float2 stop_at_walls(int2 c, float2 v) { return (low == kWall && c == 0) || (high == kWall && c == cells) ? 0.0 : v; }
+
+// axis（0=x、1=y）の流速の、位置 p のまわりの4つ。流れ出る端と壁の外は、縁の値が続く
 float4 velocity_around(Texture2D<float2> image, uint axis, float2 p, out float2 f) {
 	const int2 last = cells - int2(axis == 0 ? 0 : 1, axis == 0 ? 1 : 0);
-	p = clamp(p - (axis == 0 ? float2(0.0, 0.5) : float2(0.5, 0.0)), 0.0, float2(last));
-	const int2 i = min(int2(p), last - 1);
+	p -= axis == 0 ? float2(0.0, 0.5) : float2(0.5, 0.0);
+	p = low == kLoop ? p : clamp(p, 0.0, float2(last));
+	int2 i = low == kLoop ? int2(floor(p)) : min(int2(p), last - 1);
 	f = p - float2(i);
-	return float4(image[i][axis], image[i + int2(1, 0)][axis], image[i + int2(0, 1)][axis], image[i + int2(1, 1)][axis]);
+	const int2 j = around(i + 1, cells);
+	i = around(i, cells);
+	return float4(image[i][axis], image[int2(j.x, i.y)][axis], image[int2(i.x, j.y)][axis], image[j][axis]);
 }
 float velocity_axis(Texture2D<float2> image, uint axis, float2 p) {
 	float2 f;
@@ -58,17 +81,9 @@ float still_outside(float2 p) {
 
 // 流れに乗って time 秒進んだ位置（マイナスなら戻った位置）。途中の流速を1回見る（2次）
 float2 trace(Texture2D<float2> image, float2 p, float time) {
-	const float k = time / cell;
-	const float2 middle = p + velocity_at(image, p) * (0.5 * k);
-	return p + velocity_at(image, middle) * k;
-}
-
-// 発生源の内側なら1、外なら0。spacing（px）は書き込む画像の画素の間隔で、それより細かくはしない
-float source_mask(float2 p, float spacing) {
-	const float blur = max(source_blur, spacing);
-	const float radius = max(source_radius, spacing * 0.5);
-	const float away = length((p - origin) * cell - source);
-	return 1.0 - smoothstep(radius - blur * 0.5, radius + blur * 0.5, away);
+	const float2 k = time / cell;
+	const float2 middle = inside(p + velocity_at(image, p) * (0.5 * k));
+	return inside(p + velocity_at(image, middle) * k);
 }
 
 #endif

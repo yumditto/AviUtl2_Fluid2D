@@ -1,6 +1,7 @@
 // 全部の流体を合わせて、VRAM・メモリ・待つ時間を使いすぎないようにする
 // 使う側は、全体で1つの鍵を掛けてから呼ぶ（Device と同じ）
 #pragma once
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -28,6 +29,8 @@ private:
 	Pool& pool_;
 	long long drawn_ = 0;  // 最後に描かれた回。0なら、まだ描かれていない
 	int target_ = -1;	   // 途中で止めたときの、頼まれたフレーム
+	std::shared_ptr<const Record> record_;								// 前に頼まれた設定
+	std::optional<std::chrono::steady_clock::time_point> changed_at_;	// 設定が最後に変わって、それを計算し終えた時刻
 };
 
 class Pool {
@@ -48,6 +51,8 @@ private:
 	bool empty_others(const Fluid& self);
 
 	static constexpr double kAgain = 0.5;  // 途中の絵を出したあと、続きを計算するときに待つ時間（秒）。帯が動いて見え、操作もできるように短くする
+	static constexpr double kDragging = 1.0;	 // この時間（秒）の間に設定がまた変わったら、ドラッグの途中とみなす
+	static constexpr double kDragWait = 0.2;  // ドラッグの途中で待つ時間（秒）。つまんだ点が、手に付いて動くように短くする
 	static constexpr long long kActive = 8;	 // この回数の中で描かれていれば、今も描かれていると見なす
 	std::vector<Fluid*> fluids_;
 	SteadyLimit vram_, memory_;

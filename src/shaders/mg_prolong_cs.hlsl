@@ -4,9 +4,11 @@ Texture2D<float> coarse : register(t0);
 RWTexture2D<float> pressure : register(u0);
 
 float coarse_at(int2 c) {
-	const int2 inside = clamp(c, 0, (size >> 1) - 1);
-	const float v = coarse[inside];
-	return (c.x != inside.x) != (c.y != inside.y) ? -v : v;	 // 角の外は、2回逆にして元の値
+	const int2 count = size >> 1;
+	c = low == kLoop ? (c < 0 ? c + count : c >= count ? c - count : c) : c;
+	const bool2 flip = (c < 0 && low == kOpen) || (c >= count && high == kOpen);
+	const float v = coarse[clamp(c, 0, count - 1)];
+	return flip.x != flip.y ? -v : v;  // 流れ出る角の外は、2回逆にして元の値
 }
 
 [numthreads(8, 8, 1)]

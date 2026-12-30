@@ -1,8 +1,19 @@
 // 流れの計算に効く値。これが同じなら、同じフレームは同じ結果になる（見た目だけの値は入れない）
-// 位置と長さは画面の px（右と下がプラス、原点は画面の真ん中）
+// 位置と長さは画面の px（右と下がプラス、原点は画面の真ん中）。角度は度（0が右、90が下）
 #pragma once
+#include <array>
 
 namespace f2d {
+
+constexpr int kMaxSources = 4;
+
+// 画面の端の扱い（シェーダーの low・high と同じ値）
+enum class Border { Open = 0, Wall = 1, Loop = 2 };	 // 流れ出る、壁、反対側へつながる
+struct Borders {
+	Border left = Border::Open, top = Border::Open, right = Border::Open, bottom = Border::Open;
+
+	bool operator==(const Borders&) const = default;
+};
 
 // 流れの始めから終わりまで変わらない値
 struct SimSetup {
@@ -12,16 +23,35 @@ struct SimSetup {
 	double texel = 1.0;				  // 煙の画像の1画素の大きさ（px）。色の解像度 等倍 なら 1
 	int substeps = 0;				  // 1フレームを何回に分けるか。0は自動
 	double preroll = 1.0;			  // 始まる前に計算しておく秒数
+	Borders borders;
 
 	bool operator==(const SimSetup&) const = default;
 };
 
+enum class SourceKind { None = 0, Point, Line, Ring, Box, Edge };  // sources.hlsli と同じ値
+enum class Edge { Bottom = 0, Top, Left, Right };
+enum class Timing { Always = 0, Once, Interval };  // 出し続ける、最初だけ、一定間隔
+
+// 発生源。フレームごとに持つので、float で小さくする
 struct SourceParams {
-	double x = 0.0, y = 300.0;
-	double size = 40.0;	 // 直径
-	double blur = 20.0;
-	double heat = 1.0;	 // 1 = 100%
-	double smoke = 1.0;	 // 1 = 100%
+	SourceKind kind = SourceKind::None;
+	Edge edge = Edge::Bottom;		 // Edge だけ
+	Timing timing = Timing::Always;
+	float x = 0.0f, y = 300.0f;
+	float x2 = 200.0f, y2 = 300.0f;	 // Line の終点
+	float size = 40.0f;				 // 直径。Line は太さ
+	float width = 200.0f, height = 40.0f, angle = 0.0f;	 // Box だけ
+	float blur = 20.0f;
+	float smoke = 1.0f, heat = 1.0f;  // 1 = 100%
+	float speed = 60.0f;			  // 勢い（px/秒）
+	float direction = -90.0f;		  // 勢いの向き
+	float radial = 0.0f;			  // 縁から外へ吹き出す速さ（px/秒）。マイナスは吸い込む
+	float inherit = 1.0f;			  // 発生源の動きを、どれだけ流れに伝えるか（1 = 100%）
+	float start = 0.0f, end = 0.0f;	  // 出す時間（秒）。end の0は「最後まで」
+	float interval = 1.0f, length = 0.1f;
+	float noise = 0.3f, noise_size = 60.0f;	 // ムラ（1 = 100%）と、その大きさ（px）
+	// 前のフレームからの動き（link_motion が入れる）。飛び移ったときは0
+	float dx = 0.0f, dy = 0.0f, dx2 = 0.0f, dy2 = 0.0f, dangle = 0.0f;
 
 	bool operator==(const SourceParams&) const = default;
 };
@@ -31,14 +61,17 @@ struct FrameParams {
 	double buoyancy = 1.0;	// 上がる力（1 = 100%）
 	double cooling = 2.0;	// 冷める時間（秒）。0は「冷めない」
 	double fade = 4.0;		// 消える時間（秒）。0は「消えない」
-	SourceParams source;
+	std::array<SourceParams, kMaxSources> sources = { SourceParams{ SourceKind::Point } };
 
 	bool operator==(const FrameParams&) const = default;
 };
 
 // 見た目だけに効く値。変えても流れは計算し直さない
 struct LookParams {
-	float color[3] = { 1.0f, 1.0f, 1.0f };	// 発生源1の色
+	struct Color {
+		float r = 1.0f, g = 1.0f, b = 1.0f;
+	};
+	std::array<Color, kMaxSources> colors;	// 発生源ごとの色
 	double density = 1.0;					// 濃さ（1 = 100%）
 };
 

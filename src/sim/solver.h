@@ -2,8 +2,9 @@
 #pragma once
 #include <memory>
 #include <optional>
-#include <utility>
+#include <vector>
 
+#include "core/emission.h"
 #include "core/grid.h"
 #include "core/params.h"
 #include "core/stepping.h"
@@ -30,8 +31,8 @@ class Solver {
 public:
 	// このデバイスと升目の物。まだなければ作る。作れなければ nullptr
 	static std::shared_ptr<Solver> share(Device& device, const Grid& grid, std::wstring& error);
-	// これからの計算に使う値を決める
-	bool use(Device& device, const SimSetup& setup, const FrameParams& params, std::wstring& error);
+	// これからの計算に使う値を決める。frame は計算するフレームの番号（始まりが0）
+	bool use(Device& device, const SimSetup& setup, const FrameParams& params, int frame, std::wstring& error);
 	// from の次のフレームの状態を to に作る（from は変えない。from と to は別の物）
 	void step_frame(Device& device, const FluidState& from, const FluidState& to);
 	// 今の状態から次に使う圧力（確認表示用。状態は変えない）
@@ -42,19 +43,27 @@ public:
 
 	const Grid& grid() const { return grid_; }
 	ID3D11Buffer* constants() const { return step_constants_.Get(); }
+	ID3D11Buffer* sources() const { return sources_.back().Get(); }  // フレームの終わりの発生源
 
 private:
 	bool prepare(Device& device, const Grid& grid, std::wstring& error);
-	void add_forces(Device& device, const FluidState& state);
-	void solve_pressure(Device& device);
+	void add_forces(Device& device, const FluidState& state, ID3D11Buffer* sources);
+	void solve_pressure(Device& device, ID3D11Buffer* sources);
 
 	ID3D11Device* device_ = nullptr;  // どのデバイスの物か
 	Grid grid_;
 	Stepping stepping_;
-	std::optional<std::pair<SimSetup, FrameParams>> used_;	// 今の定数を作った値
+	struct Used {
+		SimSetup setup;
+		FrameParams params;
+		int frame;
+		bool operator==(const Used&) const = default;
+	};
+	std::optional<Used> used_;	// 今の定数を作った値
 	Multigrid multigrid_;
 	Device::Texture velocity_[2], heat_[2], smoke_;	 // 計算の途中
 	ComPtr<ID3D11Buffer> step_constants_, last_constants_;	// 最後の1回だけ、1フレーム分を冷まして消す
+	std::vector<ComPtr<ID3D11Buffer>> sources_;			   // 1フレームの中の、回ごとの発生源
 	ComPtr<ID3D11ComputeShader> emit_, force_, divergence_, project_, advect_velocity_, correct_velocity_, advect_heat_, correct_heat_, advect_smoke_;
 };
 
