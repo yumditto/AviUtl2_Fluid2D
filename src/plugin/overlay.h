@@ -8,8 +8,11 @@
 
 namespace f2d::overlay {
 
-// 絵の下の端に「計算中 210 / 600」と、進んだ分の棒。gpu().mutex を持って呼ぶ
-void draw_progress(sim::Device& device, ID3D11Texture2D* target, int done, int total);
+// 絵の下の端の帯。gpu().mutex を持って呼ぶ
+// 「計算中 210 / 600」のように、name と、進んだ分の棒
+void draw_progress(sim::Device& device, ID3D11Texture2D* target, const std::wstring& name, int done, int total);
+// 絵が正しくないことを知らせる文
+void draw_warning(sim::Device& device, ID3D11Texture2D* target, const std::wstring& text);
 
 enum class Held : uint8_t { None, Memory, Vram };
 struct Cache {

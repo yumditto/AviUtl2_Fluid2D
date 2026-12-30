@@ -151,11 +151,13 @@ void run(Device& device, const Dispatch& d) {
 	context->CSSetShader(d.shader, nullptr, 0);
 	context->CSSetConstantBuffers(0, static_cast<UINT>(d.constants.size()), d.constants.data());
 	context->CSSetShaderResources(0, static_cast<UINT>(d.inputs.size()), d.inputs.data());
-	context->CSSetUnorderedAccessViews(0, 1, &d.output, nullptr);
+	context->CSSetShaderResources(static_cast<UINT>(d.inputs.size()), static_cast<UINT>(d.pictures.size()), d.pictures.data());
+	const std::array<ID3D11UnorderedAccessView*, 2> outputs = { d.output, d.output2 }, no_outputs{};
+	context->CSSetUnorderedAccessViews(0, static_cast<UINT>(outputs.size()), outputs.data(), nullptr);
 	context->Dispatch(d.groups_x, d.groups_y, 1);
-	ID3D11UnorderedAccessView* const no_output = nullptr;
-	const decltype(d.inputs) no_inputs{};
-	context->CSSetUnorderedAccessViews(0, 1, &no_output, nullptr);
+	const std::array<ID3D11ShaderResourceView*, 8> no_inputs{};
+	static_assert(no_inputs.size() == std::tuple_size_v<decltype(d.inputs)> + std::tuple_size_v<decltype(d.pictures)>);
+	context->CSSetUnorderedAccessViews(0, static_cast<UINT>(no_outputs.size()), no_outputs.data(), nullptr);
 	context->CSSetShaderResources(0, static_cast<UINT>(no_inputs.size()), no_inputs.data());
 }
 

@@ -29,6 +29,8 @@ private:
 	Pool& pool_;
 	long long drawn_ = 0;  // 最後に描かれた回。0なら、まだ描かれていない
 	int target_ = -1;	   // 途中で止めたときの、頼まれたフレーム
+	double wait_ = 0.0;	   // この回の、残りの待つ時間（秒）
+	bool changed_ = false;  // この回に、設定が変わったか
 	std::shared_ptr<const Record> record_;								// 前に頼まれた設定
 	std::optional<std::chrono::steady_clock::time_point> changed_at_;	// 設定が最後に変わって、それを計算し終えた時刻
 };
@@ -41,14 +43,20 @@ public:
 		CacheLimits limits;					   // この流体の設定の上限
 		double seconds = Simulation::kNoLimit;  // 待つ時間。1回の描画の中の、全部の流体で分け合う
 		int64_t drawing = 0;				   // どの描画か
+		Pictures* pictures = nullptr;		   // 別のレイヤーの絵
 	};
 	// fluid を、頼まれたフレームの状態にする。StateScope の中で呼ぶ。時間が足りなければ途中で止まる（simulation.done() が false）
 	bool advance(Device& device, Fluid& fluid, const Request& request, std::wstring& error);
+	// 絵が足りなくて止まったとき、用意してから同じ頼みの続きを計算する。seconds は、用意にかかった時間
+	bool resume(Device& device, Fluid& fluid, const Request& request, double seconds, std::wstring& error);
+	// この回に、まだ待てるか
+	bool can_wait(const Fluid& fluid) const { return fluid.wait_ > 0.0; }
 
 private:
 	friend class Fluid;
 	CacheLimits share(Device& device, const Fluid& self, CacheLimits asked);
 	bool empty_others(const Fluid& self);
+	bool run(Device& device, Fluid& fluid, const Request& request, std::wstring& error);
 
 	static constexpr double kAgain = 0.5;  // 途中の絵を出したあと、続きを計算するときに待つ時間（秒）。帯が動いて見え、操作もできるように短くする
 	static constexpr double kDragging = 1.0;	 // この時間（秒）の間に設定がまた変わったら、ドラッグの途中とみなす

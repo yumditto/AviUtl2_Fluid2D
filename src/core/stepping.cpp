@@ -23,6 +23,7 @@ int needed_by(const SourceParams& s, double cell) {
 		moved += std::abs(s.dangle) * std::numbers::pi / 180.0 * std::max(s.width, s.height) * 0.5;
 		thick = std::min(s.width, s.height);
 		break;
+	case SourceKind::Layer: thick = 40.0; break;  // 絵の中の、細い所の太さは分からないので、このくらいとみなす
 	default: return 1;
 	}
 	return static_cast<int>(std::ceil(std::min(moved / (std::max(thick, cell * 3.0) / 3.0), 1000.0)));

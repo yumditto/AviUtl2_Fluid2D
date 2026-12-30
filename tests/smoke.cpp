@@ -8,8 +8,11 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <deque>
+#include <functional>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/half.h"
@@ -167,6 +170,195 @@ double moved(const std::map<int, double>& points, double frame) {
 	return a->second + (b->second - a->second) * (frame - a->first) / (b->first - a->first);
 }
 
+//----------------------------------------------------------------------
+// 別のレイヤーの物
+
+struct FakeEffect {
+	std::string name;
+	int type = 0;
+	std::vector<std::pair<std::string, std::string>> items;	 // 値
+	std::map<std::string, std::map<int, double>> moves;		 // 移動を付けた項目
+	bool enabled = true;
+};
+// 絵は、塗りつぶした四角。大きさと色は、入力のエフェクトから決まる
+struct FakeObject {
+	int64_t id = 0;
+	int layer = 0, start = 0, end = 0;
+	std::vector<FakeEffect> effects;
+	std::function<OBJECT_IMAGE_PARAM(int)> pose;  // シーンのフレーム → 位置
+	bool joins = true;							  // グループ制御の対象になるか
+};
+std::vector<FakeObject> g_objects;
+int g_executed = 0;		 // exec_effect で入力を作った数
+int g_brightness = 255;	 // 「謎の入力」の色。設定に出ない変化
+bool g_wrong_remake = false;  // exec_effect が、本物と違う絵を作る
+double g_video_offset = 0.0;  // 本物の動画の、コマの丸め方（切り捨てる前に足す、コマの数）
+float g_video_shade = 0.0f;	  // 本物の動画と、キャッシュから読んだ動画の、色の丸めの違い
+constexpr int kVideoRate = 30, kVideoFrames = 90;
+
+FakeObject* fake(OBJECT_HANDLE object) {
+	for (auto& o : g_objects)
+		if (&o == object) return &o;
+	return nullptr;
+}
+FakeEffect* fake_effect(EFFECT_HANDLE effect) {
+	for (auto& o : g_objects)
+		for (auto& e : o.effects)
+			if (&e == effect) return &e;
+	return nullptr;
+}
+FakeObject* fake_at(int layer, int frame) {
+	for (auto& o : g_objects)
+		if (o.layer == layer && frame >= o.start && frame <= o.end) return &o;
+	return nullptr;
+}
+int now_frame() { return g_object.frame_s + g_object.frame; }
+
+std::string fake_alias(const FakeObject& o) {
+	std::string out = "[Object]\r\nframe=" + std::to_string(o.start) + "," + std::to_string(o.end) + "\r\n";
+	for (size_t i = 0; i < o.effects.size(); i++) {
+		const FakeEffect& e = o.effects[i];
+		out += "[Object." + std::to_string(i) + "]\r\neffect.name=" + e.name + "\r\n";
+		for (const auto& [key, value] : e.items) {
+			out += key + "=";
+			const auto move = e.moves.find(key);
+			if (move == e.moves.end()) out += value;
+			else {
+				for (const auto& [frame, v] : move->second) out += std::to_string(v) + ",";
+				out += "直線移動,0";
+			}
+			out += "\r\n";
+		}
+	}
+	return out;
+}
+
+// 動画の、時刻 t の色
+float video_color(double t) { return static_cast<float>(std::floor(t * kVideoRate) + 1.0) / (kVideoFrames + 1); }
+
+// 入力の絵。item は、項目の値を返す
+ComPtr<ID3D11Texture2D> input_image(const std::string& name, const std::function<double(const char*)>& value) {
+	const int size = std::max(static_cast<int>(value("サイズ")), 1);
+	const float bright = name == "謎の入力" ? static_cast<float>(g_brightness) / 255.0f : 1.0f;
+	return create_image(size, size, { { bright, 0.0f, 0.0f, bright } });
+}
+
+// 本体が描いたときの絵
+ComPtr<ID3D11Texture2D> real_image(const FakeObject& o, int frame) {
+	const FakeEffect& input = o.effects.front();
+	if (input.name == "動画ファイル") {
+		const float v = video_color(std::atof(input.items[1].second.c_str()) + static_cast<double>(frame - o.start) / kFps + g_video_offset / kVideoRate) + g_video_shade;
+		return create_image(40, 40, { { v, v, v, 1.0f } });
+	}
+	return input_image(input.name, [&](const char* key) {
+		if (const auto move = input.moves.find(key); move != input.moves.end()) return moved(move->second, frame);
+		for (const auto& [k, v] : input.items)
+			if (k == key) return std::atof(v.c_str());
+		return 0.0;
+	});
+}
+
+void setup_layers() {
+	auto& e = g_edit;
+	e.find_object = [](int layer, int frame) -> OBJECT_HANDLE {
+		FakeObject* found = nullptr;
+		for (auto& o : g_objects)
+			if (o.layer == layer && o.end >= frame && (!found || o.start < found->start)) found = &o;
+		return found;
+	};
+	e.get_object_id = [](OBJECT_HANDLE object) { return fake(object)->id; };
+	e.get_object_layer_frame = [](OBJECT_HANDLE object) {
+		const FakeObject* const o = fake(object);
+		return o ? OBJECT_LAYER_FRAME{ o->layer, o->start, o->end } : OBJECT_LAYER_FRAME{ 2, kStart, kEnd };
+	};
+	e.get_object_alias = [](OBJECT_HANDLE object) -> LPCSTR {
+		static std::string text;
+		text = fake_alias(*fake(object));
+		return text.c_str();
+	};
+	e.get_effect_handle = [](OBJECT_HANDLE object, int index) -> EFFECT_HANDLE {
+		auto& list = fake(object)->effects;
+		return index < static_cast<int>(list.size()) ? &list[static_cast<size_t>(index)] : nullptr;
+	};
+	e.get_effect_name = [](EFFECT_HANDLE effect) -> LPCWSTR {
+		static std::wstring name;
+		const std::string& s = fake_effect(effect)->name;
+		name.assign(s.size() + 1, L'\0');
+		MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, name.data(), static_cast<int>(name.size()));
+		return name.c_str();
+	};
+	e.get_effect_enable = [](EFFECT_HANDLE effect) { return fake_effect(effect)->enabled; };
+	e.get_effect_type_flag = [](EFFECT_HANDLE effect, int* type, int* flag) {
+		*type = fake_effect(effect)->type;
+		*flag = EDIT_HANDLE::EFFECT_FLAG_VIDEO;
+		return true;
+	};
+	e.count_object_effect = [](OBJECT_HANDLE object, LPCWSTR name) {
+		const auto& list = fake(object)->effects;
+		return static_cast<int>(std::count_if(list.begin(), list.end(), [&](const FakeEffect& f) { return f.name == narrow(name); }));
+	};
+	e.get_object_flag = [](OBJECT_HANDLE object, OBJECT_FLAG_TYPE type) {
+		check(type == OBJECT_FLAG_TYPE::ENABLE_GROUP, "聞くのは、グループ制御の対象かだけ");
+		return !fake(object) || fake(object)->joins;
+	};
+	e.get_layer_enable = [](int) { return true; };
+	auto& v = g_video;
+	const auto frame_at = [](double offset) { return now_frame() + static_cast<int>(std::lround(offset * kFps)); };
+	static const auto at = frame_at;
+	v.get_image_object = [](int layer, double offset) -> OBJECT_HANDLE { return fake_at(layer, at(offset)); };
+	v.get_output_image_param = [](OBJECT_HANDLE object, double offset, OBJECT_IMAGE_PARAM* param, int) {
+		*param = fake(object)->pose(at(offset));
+		return true;
+	};
+	v.copy_image_resource = [](LPCWSTR to, LPCWSTR from) {
+		int layer = 0;
+		if (std::swscanf(from, L"layer:%d+", &layer) != 1) return false;
+		const FakeObject* const o = fake_at(layer, now_frame());
+		if (o) g_images[to] = real_image(*o, now_frame());
+		return o != nullptr;
+	};
+	v.get_image_resource_texture2d = [](LPCWSTR name) { return image(name); };
+	v.release_image_resource = [](LPCWSTR name) { return g_images.erase(name) != 0; };
+	v.exec_effect = [](LPCWSTR name, EFFECT_ITEM_PARAM* params, int count, LPCWSTR resource) {
+		g_param.x += 100.0f;  // 今のオブジェクトの位置を書きかえる（ヘッダー）
+		if (narrow(name) == "ぼかし") return true;
+		g_executed++;
+		g_images[resource] = input_image(narrow(name), [&](const char* key) {
+			for (int i = 0; i < count; i++)
+				if (narrow(params[i].name) == key) return std::atof(params[i].value) * (g_wrong_remake ? 0.0 : 1.0);
+			return 0.0;
+		});
+		return true;
+	};
+	v.set_image_resource_data = [](LPCWSTR resource, const void* buffer, int, int, int, INPUT_PIXEL_FORMAT) {
+		const float c = *static_cast<const float*>(buffer);
+		g_executed++;
+		g_images[resource] = create_image(40, 40, { { c, c, c, 1.0f } });
+		return true;
+	};
+}
+
+// メディアファイルのキャッシュ。絵の代わりに、色の数1つを渡す
+void setup_cache(CACHE_HANDLE& cache) {
+	cache.get_video_file_info = [](LPCWSTR, VIDEO_INFO* info, int) {
+		*info = { static_cast<double>(kVideoFrames) / kVideoRate, kVideoFrames, 1, 40, 40, kVideoRate, 1 };
+		return true;
+	};
+	cache.get_video_file_cache_by_time = [](LPCWSTR, int, double time) -> CACHE_FILE_IMAGE {
+		static float color = 0.0f;
+		color = video_color(time);
+		return { {}, &color, 40, 40, 160, INPUT_PIXEL_FORMAT::RGBA };
+	};
+}
+
+// 頼まれた、シーンのレンダリング
+struct Rendering {
+	int frame;
+	void* param;
+	void (*done)(void*, int, const void*, int, int, int);
+};
+std::deque<Rendering> g_renderings;
+
 void setup_edit() {
 	auto& e = g_edit;
 	e.get_effect_item_value = [](EFFECT_HANDLE, LPCWSTR name) -> LPCSTR {
@@ -177,15 +369,25 @@ void setup_edit() {
 		for (const auto& [frame, value] : move->second) text += std::to_string(value) + ",";
 		return (text += "直線移動,0").c_str();
 	};
-	e.get_effect_track_value = [](EFFECT_HANDLE, LPCWSTR name, double frame, double* value) {
+	e.get_effect_track_value = [](EFFECT_HANDLE effect, LPCWSTR name, double frame, double* value) {
+		if (const FakeEffect* const f = fake_effect(effect)) {
+			const auto move = f->moves.find(narrow(name));
+			if (move != f->moves.end()) {
+				*value = moved(move->second, frame);
+				return true;
+			}
+			const auto i = std::find_if(f->items.begin(), f->items.end(), [&](const auto& pair) { return pair.first == narrow(name); });
+			if (i != f->items.end()) *value = std::atof(i->second.c_str());
+			return i != f->items.end();
+		}
 		const auto move = g_moves.find(name);
 		*value = move == g_moves.end() ? item<FILTER_ITEM_TRACK>(0, name)->value : moved(move->second, frame);
 		g_track_reads++;
 		return true;
 	};
 	// 中間点は、どの項目でも同じ位置にある
-	e.get_object_section_num = [](OBJECT_HANDLE) { return g_moves.empty() ? 1 : static_cast<int>(g_moves.begin()->second.size()) - 1; };
-	e.get_object_section_frame = [](OBJECT_HANDLE, int section) { return g_moves.empty() ? kStart : std::next(g_moves.begin()->second.begin(), section)->first; };
+	e.get_object_section_num = [](OBJECT_HANDLE object) { return fake(object) ? 1 : g_moves.empty() ? 1 : static_cast<int>(g_moves.begin()->second.size()) - 1; };
+	e.get_object_section_frame = [](OBJECT_HANDLE object, int section) { return fake(object) ? fake(object)->start : g_moves.empty() ? kStart : std::next(g_moves.begin()->second.begin(), section)->first; };
 	e.get_focus_object_section = [] { return g_focus; };
 	e.find_effect = [](OBJECT_HANDLE, LPCWSTR name) -> EFFECT_HANDLE { return std::wcscmp(name, L"流体") == 0 ? &g_tables[0] : nullptr; };
 	e.get_effect_id = [](EFFECT_HANDLE) -> int64_t { return 11; };
@@ -194,6 +396,11 @@ void setup_edit() {
 	e.info = &g_info;
 	e.set_cursor_layer_frame = [](int layer, int frame) { g_redraws += layer == 2 && frame == 77 ? 1 : 100; };
 	g_handle.get_edit_state = [] { return g_state; };
+	g_handle.rendering_scene_video = [](int frame, void* param, void (*done)(void*, int, const void*, int, int, int)) {
+		if (g_state == EDIT_HANDLE::EDIT_STATE_SAVE) return false;
+		g_renderings.push_back({ frame, param, done });
+		return true;
+	};
 	g_handle.call_edit_section_param = [](void* param, void (*edit)(void*, EDIT_SECTION*)) {
 		edit(param, &g_edit);
 		return true;
@@ -413,16 +620,297 @@ void test_sources(void* fluid) {
 	check(open != walls && walls != loops && open != loops && loops == fresh(kFrame + 20), "画面の端の選び方");
 	for (const wchar_t* side : { L"画面の端::左", L"画面の端::上", L"画面の端::右", L"画面の端::下" }) select(side, 0);
 
-	// 「レイヤー」は、まだ何も出さない
+	// 「レイヤー」が「なし」なら、何も出さない
 	select(L"発生源の数", 1);
 	select(L"発生源1::種類", 5);
 	const auto none = draw(0, kFrame, fluid);
-	check(g_anchors.empty() && std::all_of(none.begin(), none.end(), [](float v) { return v == 0.0f; }), "「レイヤー」は、まだ何も出さない");
+	check(g_anchors.empty() && std::all_of(none.begin(), none.end(), [](float v) { return v == 0.0f; }), "「レイヤー」が「なし」なら、何も出さない");
 	select(L"発生源1::種類", 0);
 	track(L"発生源1::X")->value = 0.0;
 	track(L"発生源1::Y")->value = 50.0;
 	track(L"発生源1::ムラ")->value = 30.0;
 	check(draw(0, kFrame, fluid) == first, "元の設定に戻せば、元の絵");
+}
+
+bool has_band(const std::vector<float>& a) { return a[a.size() - 1] == 1.0f && a[a.size() - static_cast<size_t>(kWidth) * 4 + 3] == 1.0f; }
+
+// 別のレイヤーの物を発生源にする
+constexpr int kLayer = 6;
+const FakeEffect kOutput{ "標準描画", EDIT_HANDLE::EFFECT_TYPE_OUTPUT, { { "X", "0.00" } }, {}, true };
+const FakeEffect kShape{ "図形", EDIT_HANDLE::EFFECT_TYPE_INPUT, { { "図形の種類", "四角形" }, { "サイズ", "40" } }, {}, true };
+
+const FakeEffect kVideo{ "動画ファイル", EDIT_HANDLE::EFFECT_TYPE_INPUT, { { "ファイル", "C:\\a.mp4" }, { "再生位置", "0.500" }, { "再生速度", "100.00" }, { "トラック", "0" }, { "ループ再生", "0" } }, {}, true };
+
+OBJECT_IMAGE_PARAM place(float x, float y) {
+	OBJECT_IMAGE_PARAM p{};
+	p.x = x;
+	p.y = y;
+	p.sx = p.sy = p.sz = p.alpha = 1.0f;
+	return p;
+}
+
+// 設定を変えた直後は短く待つので、描き終わるまで描く
+std::vector<float> finish(int frame, void* fluid) {
+	auto pixels = draw(0, frame, fluid);
+	for (int i = 0; i < 200 && has_band(pixels); i++) pixels = draw(0, frame, fluid);
+	return pixels;
+}
+// 別に作った物で、始まりから順に描く
+std::vector<float> in_order(int last) {
+	void* other = g_tables[0]->func_create(42);
+	std::vector<float> pixels;
+	for (int frame = kStart; frame <= last; frame++) pixels = draw(0, frame, other);
+	g_tables[0]->func_destroy(42, other);
+	return pixels;
+}
+
+void use_layer(bool on) {
+	g_objects.clear();
+	item<FILTER_ITEM_SELECT>(0, L"発生源1::種類")->value = on ? 5 : 0;
+	item<FILTER_ITEM_TRACK>(0, L"発生源1::レイヤー")->value = kLayer + 1;
+	item<FILTER_ITEM_TRACK>(0, L"発生源1::ぼかし")->value = on ? 4.0 : 20.0;
+}
+
+void test_layers(void* fluid) {
+	constexpr int kFrame = kStart + 30;
+	const auto alpha = [](const std::vector<float>& pixels, double x, double y) { return pixels[(static_cast<size_t>(kHeight / 2 + y) * kWidth + static_cast<size_t>(kWidth / 2 + x)) * 4 + 3]; };
+	const auto fresh = [&](int frame) {
+		void* other = g_tables[0]->func_create(41);
+		auto pixels = draw(0, frame, other);
+		g_tables[0]->func_destroy(41, other);
+		return pixels;
+	};
+	auto* const channel = item<FILTER_ITEM_SELECT>(0, L"発生源1::使う値");
+	const FakeEffect blur{ "ぼかし", EDIT_HANDLE::EFFECT_TYPE_FILTER, { { "範囲", "5" } }, {}, true };
+	use_layer(true);
+
+	// 形の変わらない図形。動いた跡から煙が出る。「流体」より後に始まる物も、終わった物も使う
+	const auto slide = [=](int frame) { return place(-100.0f + 2.0f * static_cast<float>(frame - kStart), 40.0f); };
+	g_objects = { { 1, kLayer, kStart + 10, kStart + 24, { kShape, blur, kOutput }, slide }, { 2, kLayer, kStart + 40, kStart + 60, { kShape, kOutput }, slide } };
+	const auto moving = finish(kFrame, fluid);
+	check(logged({ "発生源のレイヤー7", "今の絵と同じ" }) && !has_band(moving), "図形は、今の絵を過去にも使う");
+	check(alpha(moving, -60, 0) > 0.3f && alpha(moving, 0, 0) == 0.0f, "終わった物の、過去の位置から煙が出ている");
+	check(moving == fresh(kFrame) && moving == in_order(kFrame), "頭からでも途中からでも同じ絵");
+	check(g_param.x == 0.0f, "描いている物の位置を変えない");
+	g_objects[0].effects.back().items[0].second = "5.00";
+	g_objects[0].pose = [=](int frame) { return place(slide(frame).x, -40.0f); };
+	const auto lifted = finish(kFrame, fluid);
+	check(alpha(lifted, -60, -80) > 0.3f && alpha(lifted, -60, 0) == 0.0f && lifted == fresh(kFrame), "相手を動かすと、過去の位置も変わる");
+	g_objects[0].pose = slide;	// グループ制御のように、設定の文字列に出ない変化
+	check(finish(kFrame, fluid) == moving, "文字列に出ない動きも見つける");
+
+	// 大きさに移動のある図形。その時の値で作り直す
+	g_executed = 0;
+	g_objects = { { 3, kLayer, kStart, kEnd, { kShape, blur, kOutput }, [=](int) { return place(0.0f, 0.0f); } } };
+	g_objects[0].effects[0].moves["サイズ"] = { { kStart, 10.0 }, { kEnd, 129.0 } };
+	const auto growing = finish(kFrame, fluid);
+	check(logged({ "発生源のレイヤー7", "設定から作り直す" }) && !has_band(growing) && g_executed == 30 + 1, "過去の絵を作り直す：" + std::to_string(g_executed));
+	check(growing == fresh(kFrame) && growing == in_order(kFrame), "作り直した絵でも、順に描いたのと同じ");
+	check(finish(kFrame - 20, fluid) != growing && finish(kFrame, fluid) == growing, "戻っても同じ絵");
+
+	// 動画。コマの丸め方は、本物と比べて選ぶ
+	channel->value = 1;	 // 輝度
+	for (const double offset : { 0.1, 0.6, -0.1 }) {
+		g_video_offset = offset;
+		g_objects = { { 4, kLayer, kStart, kEnd, { kVideo, kOutput }, [=](int) { return place(0.0f, 0.0f); } } };
+		finish(kFrame, fluid);
+		finish(kFrame + 1, fluid);	 // 1枚では、どの丸め方か決まらないことがある
+		const auto jumped = finish(kFrame, fluid);
+		check(!has_band(jumped) && jumped == in_order(kFrame), "動画の過去の絵：" + std::to_string(offset));
+		g_clear_cache(&g_edit);
+		g_objects.clear();
+		draw(0, kFrame, fluid);
+	}
+	channel->value = 2;	 // 色
+	g_objects = { { 5, kLayer, kStart, kEnd, { kShape, kOutput }, [=](int) { return place(0.0f, 0.0f); } } };
+	const auto red = finish(kFrame, fluid);
+	const size_t middle = (static_cast<size_t>(kHeight / 2) * kWidth + kWidth / 2) * 4;
+	check(red[middle] > 0.5f && red[middle + 1] < 0.01f && red == in_order(kFrame), "絵の色の煙");
+	channel->value = 0;
+	use_layer(false);
+}
+
+// 作り直した絵を捨てたあとで本物が描かれても、前と同じ結果になる
+void test_remade(void* fluid) {
+	constexpr int kFrame = kStart + 30;
+	use_layer(true);
+	item<FILTER_ITEM_SELECT>(0, L"発生源1::使う値")->value = 1;	 // 輝度
+	auto* const memory = item<FILTER_ITEM_TRACK>(0, L"品質::メモリの上限");
+	const double usual = std::exchange(memory->value, 0.0);
+	g_video_offset = 0.1;
+	g_video_shade = 0.003f;
+	g_objects = { { 8, kLayer, kStart, kEnd, { kVideo, kOutput }, [](int) { return place(0.0f, 0.0f); } } };
+	finish(kFrame, fluid);
+	g_clear_cache(&g_edit);
+	for (int frame = kStart; frame <= kFrame; frame++) finish(frame, fluid);
+	clear_cache();
+	g_video_shade = 0.0f;
+	memory->value = usual;
+	item<FILTER_ITEM_SELECT>(0, L"発生源1::使う値")->value = 0;
+	use_layer(false);
+}
+
+// グループ制御で動く物を、発生源にする
+void test_groups(void* fluid) {
+	constexpr int kFrame = kStart + 14;
+	use_layer(true);
+	const auto group = [](int layer, const char* reach) {
+		const FakeEffect effect{ "グループ制御",
+								 EDIT_HANDLE::EFFECT_TYPE_CONTROL,
+								 { { "X", "0.00" }, { "Y", "0.00" }, { "Z", "0.00" }, { "中心X", "0.00" }, { "中心Y", "0.00" }, { "X軸回転", "0.00" }, { "Z軸回転", "0.00" }, { "拡大率", "100.000" }, { "対象レイヤー数", reach } },
+								 {},
+								 true };
+		return FakeObject{ 100 + layer, layer, kStart - 5, kEnd, { effect }, {}, true };
+	};
+	const auto shape = [](std::function<OBJECT_IMAGE_PARAM(int)> pose) { return FakeObject{ 1, kLayer, kStart, kEnd, { kShape, kOutput }, std::move(pose), true }; };
+	const auto still = [](int) { return place(60.0f, 30.0f); };
+	const auto near_to = [](const std::vector<float>& a, const std::vector<float>& b) {
+		float most = 0.0f;
+		for (size_t i = 0; i < a.size(); i++) most = std::max(most, std::abs(a[i] - b[i]));
+		return most < 0.002f;
+	};
+	// グループ制御なしで、物を pose のとおりに動かした絵
+	const auto direct = [&](std::function<OBJECT_IMAGE_PARAM(int)> pose) {
+		const auto keep = std::exchange(g_objects, { shape(std::move(pose)) });
+		auto pixels = finish(kFrame, fluid);
+		g_objects = keep;
+		return pixels;
+	};
+	const auto alone = direct(still);
+
+	// 位置。端の値の間をまっすぐ動く
+	const auto run_x = [](int frame) { return -120.0f + 2.0f * static_cast<float>(frame - kStart); };
+	const std::map<int, double> across = { { kStart, -120.0 }, { kStart + 100, 80.0 } };
+	const auto slid = direct([&](int frame) { return place(60.0f + run_x(frame), 30.0f); });
+	g_objects = { group(kLayer - 1, "1"), shape(still) };
+	g_objects[0].effects[0].moves["X"] = across;
+	check(near_to(finish(kFrame, fluid), slid) && !near_to(slid, alone), "グループ制御の動きに付いて行く");
+	check(logged({ "グループ制御を見つけた", "レイヤー6", "対象レイヤー数 1" }), "グループ制御のログ");
+	check(near_to(in_order(kFrame), slid), "順に描いても同じ");
+
+	// 対象にならないとき
+	g_objects[1].joins = false;
+	check(near_to(finish(kFrame, fluid), alone), "対象から外した物は動かない");
+	g_objects[1].joins = true;
+	check(near_to(finish(kFrame, fluid), slid), "対象に戻せば動く");
+	g_objects[0].layer = kLayer - 2;
+	check(near_to(finish(kFrame, fluid), alone), "対象レイヤー数より下の物は動かない");
+	g_objects[0].effects[0].items.back().second = "0";
+	check(near_to(finish(kFrame, fluid), slid), "対象レイヤー数が0なら、下の全部が動く");
+
+	// 拡大率・回転・中心と、グループ制御のグループ制御
+	g_objects.push_back(group(kLayer - 1, "1"));
+	auto& inner = g_objects.back().effects[0];
+	inner.items[7].second = "150.000";
+	inner.items[3].second = "10.00";
+	inner.moves["Z軸回転"] = { { kStart, 0.0 }, { kStart + 100, 300.0 } };
+	const auto turned = direct([&](int frame) {
+		const double a = 3.0 * (frame - kStart) * 3.14159265358979 / 180.0, x = (60.0 - 10.0) * 1.5, y = 30.0 * 1.5;
+		OBJECT_IMAGE_PARAM p = place(run_x(frame) + static_cast<float>(std::cos(a) * x - std::sin(a) * y), static_cast<float>(std::sin(a) * x + std::cos(a) * y));
+		p.sx = p.sy = 1.5f;
+		p.rz = 3.0f * static_cast<float>(frame - kStart);
+		return p;
+	});
+	check(near_to(finish(kFrame, fluid), turned) && !near_to(turned, slid), "重なったグループ制御の、拡大率と回転と中心");
+	g_objects.back().joins = false;
+	check(!near_to(finish(kFrame, fluid), turned), "上のグループ制御の対象から外す");
+	g_objects.pop_back();
+
+	// 「流体」も同じグループ制御で動くなら、「流体」から見た位置は変わらない
+	g_object.layer = g_object.effect_layer = kLayer - 1;
+	g_object.flag = OBJECT_INFO::FLAG_GROUP_TARGET;
+	check(near_to(finish(kFrame, fluid), alone), "「流体」と一緒に動く分は入れない");
+	check(g_log_errors == 0, "ここまで注意は出ない");
+	g_object.layer = g_object.effect_layer = 0;
+	g_object.flag = 0;
+
+	// 見ない物があれば、ログに出す
+	g_objects[0].effects[0].items[5].second = "30.00";
+	g_objects[0].effects.push_back({ "ぼかし", EDIT_HANDLE::EFFECT_TYPE_FILTER, { { "範囲", "5" } }, {}, true });
+	finish(kFrame, fluid);
+	check(g_log_errors == 2 && logged({ "グループ制御のX軸" }) && logged({ "グループ制御に足した効果" }), "見ない設定を知らせる");
+	g_objects[0].effects.pop_back();
+	g_objects[0].effects[0].items.back().first = "範囲";
+	finish(kFrame, fluid);
+	check(g_log_errors == 3 && logged({ "グループ制御の項目の名前", "拡大率、範囲" }), "項目の名前が違うことを知らせる");
+	use_layer(false);
+	g_log_errors = 0;
+	clear_cache();
+}
+
+// 過去の絵の記録、足りないときの帯、「事前計算」
+void test_past(void* fluid) {
+	constexpr int kFrame = kStart + 30;
+	use_layer(true);
+
+	// 作り直せるか分からない物。描かれたときの絵を使う
+	const FakeEffect odd{ "謎の入力", EDIT_HANDLE::EFFECT_TYPE_INPUT, { { "サイズ", "40" } }, {}, true };
+	g_objects = { { 6, kLayer, kStart, kEnd, { odd, kOutput }, [=](int) { return place(0.0f, 0.0f); } } };
+	g_log_errors = 0;
+	const auto lacking = draw(0, kFrame, fluid);
+	check(has_band(lacking) && logged({ "過去の絵が足りません" }) && g_log_errors == 1, "過去の絵が足りないときの帯");
+	check(has_band(draw(0, kFrame, fluid)) && g_log_errors == 1, "ログは1回だけ");
+	g_state = EDIT_HANDLE::EDIT_STATE_SAVE;
+	check(has_band(draw(0, kFrame, fluid)), "書き出した絵にも帯を出す");
+	const auto played = in_order(kFrame);
+	check(!has_band(played), "順に描けば足りる");
+	g_state = EDIT_HANDLE::EDIT_STATE_EDIT;
+
+	// 「事前計算」
+	auto* const button = item<FILTER_ITEM_BUTTON>(0, L"品質::事前計算");
+	const auto press = [&] { button->callback2(&g_edit, &g_object, g_tables[0]->name, button->name); };
+	const auto pump = [&](int frames) {	 // frames だけ描いて、知らせる
+		const ULONGLONG end = GetTickCount64() + 60000;
+		while (frames > 0 && GetTickCount64() < end) {
+			MSG m;
+			while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+			if (g_renderings.empty()) {
+				Sleep(1);
+				continue;
+			}
+			const Rendering r = g_renderings.front();
+			g_renderings.pop_front();
+			draw(0, r.frame, fluid);
+			r.done(r.param, r.frame, nullptr, 0, 0, 0);
+			frames--;
+		}
+		return frames == 0;
+	};
+	press();
+	check(logged({ "事前計算を始めた", "120 フレーム" }) && pump(5), "事前計算を始める");
+	const auto during = draw(0, kFrame, fluid);
+	check(has_band(during) && during != lacking, "事前計算の間は、済んだ所までの絵と帯");
+	press();
+	check(logged({ "事前計算をやめた", "5 / 120" }), "もう一度押すと、やめる");
+	g_renderings.clear();
+	press();
+	check(pump(120), "全部のフレームを描かせる");
+	const int before = g_redraws;
+	for (int i = 0; i < 200 && g_redraws == before; i++) {
+		MSG m;
+		while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+		Sleep(5);
+	}
+	check(logged({ "事前計算が終わった", "120 フレーム" }) && g_redraws > before, "終わったら描き直す");
+	check(finish(kFrame, fluid) == played, "事前計算のあとは、どこから見ても正しい絵");
+	g_clear_cache(&g_edit);
+	check(logged({ "発生源の絵", "残した" }) && finish(kFrame, fluid) == played, "キャッシュを消しても、記録した絵は残る");
+
+	// 記録した絵と違う物が描かれたら、前の絵は使わない
+	g_brightness = 128;
+	draw(0, kFrame, fluid);
+	const auto dimmed = finish(kFrame, fluid);
+	g_brightness = 255;
+	check(dimmed != played, "描かれた絵が変わったら、記録を取り替える");
+
+	// 作り直した絵が本物と違えば、記録を使う
+	g_wrong_remake = true;
+	g_objects = { { 7, kLayer, kStart, kEnd, { kShape, kOutput }, [=](int) { return place(0.0f, 0.0f); } } };
+	g_objects[0].effects[0].moves["サイズ"] = { { kStart, 10.0 }, { kEnd, 129.0 } };
+	check(has_band(draw(0, kFrame, fluid)) && logged({ "記録した物を使う", "本物と違う" }), "作り直せていないことに気付く");
+	g_wrong_remake = false;
+	use_layer(false);
+	g_log_errors = 0;
 }
 
 // メインスレッドの仕事を回して、描き直しを頼まれるのを待つ。ms を過ぎても来なければ false
@@ -446,7 +934,6 @@ void test_wait(void* fluid) {
 	const auto same_rows = [&](const std::vector<float>& a, int from, int to) {
 		return std::equal(a.begin() + static_cast<ptrdiff_t>(kRow) * from, a.begin() + static_cast<ptrdiff_t>(kRow) * to, right.begin() + static_cast<ptrdiff_t>(kRow) * from);
 	};
-	const auto has_band = [&](const std::vector<float>& a) { return a[a.size() - 1] == 1.0f && a[a.size() - kRow + 3] == 1.0f; };
 	check(!has_band(right), "計算が終わった絵に、帯はない");
 	check(!wait_redraw(100), "計算が終わっていれば、描き直しは頼まない");
 	const double before_wait = wait->value;
@@ -503,41 +990,9 @@ T load(HMODULE dll, const char* name) {
 	return f;
 }
 
-bool run(const wchar_t* path) {
-	const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-	const HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &g_device, nullptr, &g_context);
-	if (FAILED(hr)) return false;
-	const HMODULE dll = LoadLibraryW(path);
-	if (!dll) {
-		std::fprintf(stderr, "DLLを読めない（%lu）\n", GetLastError());
-		return false;
-	}
-	setup_edit();
-	setup_video();
-
-	// 本体と同じ順に呼ぶ
-	static LOG_HANDLE logger{};
-	logger.log = logger.info = logger.verbose = on_log;
-	logger.warn = logger.error = on_log_error;
-	static CACHE_HANDLE cache{};
-	load<void (*)(LOG_HANDLE*)>(dll, "InitializeLogger")(&logger);
-	load<void (*)(CACHE_HANDLE*)>(dll, "InitializeCache")(&cache);
-	check(load<DWORD (*)()>(dll, "RequiredVersion")() == 2012400, "RequiredVersion");
-	check(load<bool (*)(DWORD)>(dll, "InitializePlugin")(2012400), "InitializePlugin");
-	check(load<COMMON_PLUGIN_TABLE* (*)()>(dll, "GetCommonPluginTable")() != nullptr, "GetCommonPluginTable");
-	HOST_APP_TABLE app{};
-	app.register_filter_plugin = [](FILTER_PLUGIN_TABLE* t) { g_tables[g_tables[0] ? 1 : 0] = t; };
-	app.create_edit_handle = [] { return &g_handle; };
-	app.register_clear_cache_handler = [](void (*handler)(EDIT_SECTION*)) { g_clear_cache = handler; };
-	load<void (*)(HOST_APP_TABLE*)>(dll, "RegisterPlugin")(&app);
-	if (!g_tables[0] || !g_tables[1]) return false;
-	check(std::wcscmp(g_tables[0]->name, L"流体") == 0 && std::wcscmp(g_tables[1]->name, L"流体化") == 0, "効果の名前");
-
-	void* fluid = g_tables[0]->func_create(11);
-	item<FILTER_ITEM_TRACK>(0, L"発生源1::Y")->value = 50.0;
+// 再生・戻り・色・表示
+void test_play(void* fluid) {
 	auto* view = item<FILTER_ITEM_SELECT>(0, L"表示");
-	item<FILTER_ITEM_TRACK>(0, L"品質::待つ時間")->value = 60.0;  // 遅い所でも、途中で止まらないように
-
 	// 再生して、途中の絵を覚える
 	std::map<int, std::vector<float>> played;
 	for (int frame = kStart; frame < kStart + 70; frame++) {
@@ -577,12 +1032,9 @@ bool run(const wchar_t* path) {
 	// 流体化は素通し
 	ID3D11Texture2D* const before = image(L"object");
 	check(draw(1, kStart, nullptr) == last && image(L"object") == before, "流体化は素通し");
+}
 
-	g_state = EDIT_HANDLE::EDIT_STATE_SAVE;	 // 設定を続けて変えると短く待つので、書き出しにして、いつも最後まで計算させる
-	test_sources(fluid);
-	test_moves(fluid);
-	g_state = EDIT_HANDLE::EDIT_STATE_EDIT;
-	test_wait(fluid);
+void test_times(void* fluid) {
 	// 時間の結果は、遅れて届いたり、測れなかったりするので、出るまで計算し直す
 	const auto timed = [] { return logged({ "計算の時間", "320x180", "分割 2" }); };
 	for (int i = 0; i < 40 && !timed(); i++) {
@@ -590,12 +1042,70 @@ bool run(const wchar_t* path) {
 		for (int frame = kStart; frame <= kStart + 60; frame += 5) draw(0, frame, fluid);
 	}
 	check(timed(), "計算の時間のログ");
+}
+
+// name は、動かすテスト。空なら全部
+bool run(const wchar_t* path, const std::wstring& name) {
+	const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
+	const HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &g_device, nullptr, &g_context);
+	if (FAILED(hr)) return false;
+	const HMODULE dll = LoadLibraryW(path);
+	if (!dll) {
+		std::fprintf(stderr, "DLLを読めない（%lu）\n", GetLastError());
+		return false;
+	}
+	setup_edit();
+	setup_video();
+	setup_layers();
+
+	// 本体と同じ順に呼ぶ
+	static LOG_HANDLE logger{};
+	logger.log = logger.info = logger.verbose = on_log;
+	logger.warn = logger.error = on_log_error;
+	static CACHE_HANDLE cache{};
+	setup_cache(cache);
+	load<void (*)(LOG_HANDLE*)>(dll, "InitializeLogger")(&logger);
+	load<void (*)(CACHE_HANDLE*)>(dll, "InitializeCache")(&cache);
+	check(load<DWORD (*)()>(dll, "RequiredVersion")() == 2012400, "RequiredVersion");
+	check(load<bool (*)(DWORD)>(dll, "InitializePlugin")(2012400), "InitializePlugin");
+	check(load<COMMON_PLUGIN_TABLE* (*)()>(dll, "GetCommonPluginTable")() != nullptr, "GetCommonPluginTable");
+	HOST_APP_TABLE app{};
+	app.register_filter_plugin = [](FILTER_PLUGIN_TABLE* t) { g_tables[g_tables[0] ? 1 : 0] = t; };
+	app.create_edit_handle = [] { return &g_handle; };
+	app.register_clear_cache_handler = [](void (*handler)(EDIT_SECTION*)) { g_clear_cache = handler; };
+	load<void (*)(HOST_APP_TABLE*)>(dll, "RegisterPlugin")(&app);
+	if (!g_tables[0] || !g_tables[1]) return false;
+	check(std::wcscmp(g_tables[0]->name, L"流体") == 0 && std::wcscmp(g_tables[1]->name, L"流体化") == 0, "効果の名前");
+
+	void* fluid = g_tables[0]->func_create(11);
+	item<FILTER_ITEM_TRACK>(0, L"発生源1::Y")->value = 50.0;
+	item<FILTER_ITEM_TRACK>(0, L"品質::待つ時間")->value = 60.0;  // 遅い所でも、途中で止まらないように
+
+	bool found = false;
+	const auto test = [&](const wchar_t* one, void (*body)(void*), int state) {
+		if (!name.empty() && name != one) return;
+		found = true;
+		g_state = state;
+		body(fluid);
+		check(g_log_errors == 0, "エラーのログがない：" + narrow(one));
+	};
+	// 設定を続けて変えると短く待つので、書き出しにして、いつも最後まで計算させる
+	test(L"play", test_play, EDIT_HANDLE::EDIT_STATE_EDIT);
+	test(L"sources", test_sources, EDIT_HANDLE::EDIT_STATE_SAVE);
+	test(L"moves", test_moves, EDIT_HANDLE::EDIT_STATE_SAVE);
+	test(L"wait", test_wait, EDIT_HANDLE::EDIT_STATE_EDIT);
+	test(L"layers", test_layers, EDIT_HANDLE::EDIT_STATE_EDIT);
+	test(L"remade", test_remade, EDIT_HANDLE::EDIT_STATE_EDIT);
+	test(L"groups", test_groups, EDIT_HANDLE::EDIT_STATE_EDIT);
+	test(L"past", test_past, EDIT_HANDLE::EDIT_STATE_EDIT);
+	test(L"times", test_times, EDIT_HANDLE::EDIT_STATE_EDIT);
+	check(found, "テストの名前");
 
 	auto* const button = item<FILTER_ITEM_BUTTON>(0, L"品質::キャッシュを消す");
 	button->callback2(&g_edit, nullptr, L"流体化", button->name);
 	check(logged({ "消すキャッシュはありません" }), "「流体化」には、まだキャッシュがない");
-	item<FILTER_ITEM_BUTTON>(0, L"品質::事前計算")->callback2(&g_edit, nullptr, g_tables[0]->name, L"品質::事前計算");
-	check(logged({ "事前計算", "まだ動きません" }), "ボタンのログ");
+	item<FILTER_ITEM_BUTTON>(0, L"品質::事前計算")->callback2(&g_edit, nullptr, L"流体化", L"品質::事前計算");
+	check(logged({ "事前計算", "まだ動きません" }), "「流体化」の事前計算は、まだ動かない");
 	check(g_log_errors == 0, "エラーのログがない");
 
 	g_tables[0]->func_destroy(11, fluid);
@@ -609,10 +1119,12 @@ bool run(const wchar_t* path) {
 
 } // namespace
 
+// 引数：DLL [テストの名前] [--log]
 int wmain(int argc, wchar_t** argv) {
 	SetConsoleOutputCP(CP_UTF8);
-	const bool ran = argc > 1 && run(argv[1]);
-	if (!ran || g_failed || (argc > 2 && std::wcscmp(argv[2], L"--log") == 0))
+	const bool log = argc > 2 && std::wcscmp(argv[argc - 1], L"--log") == 0;
+	const bool ran = argc > 1 && run(argv[1], argc - (log ? 1 : 0) > 2 ? argv[2] : L"");
+	if (!ran || g_failed || log)
 		for (const auto& line : g_log) std::printf("%s\n", line.c_str());
 	std::printf("%d ok, %d failed\n", g_passed, g_failed);
 	return ran && g_failed == 0 ? 0 : 1;

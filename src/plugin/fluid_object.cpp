@@ -2,6 +2,7 @@
 #include <d3d11.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <exception>
 #include <map>
@@ -14,8 +15,10 @@
 #include "history.h"
 #include "host.h"
 #include "items.h"
+#include "layers.h"
 #include "log.h"
 #include "overlay.h"
+#include "precompute.h"
 #include "redraw.h"
 #include "sim/look.h"
 #include "sim/pool.h"
@@ -54,12 +57,14 @@ private:
 };
 
 struct Instance {
+	Layers layers;
 	History history;
 	sim::Fluid preview{ gpu().pool };
 	std::unique_ptr<sim::Fluid> saving;	 // 書き出しの品質が違うときだけ使う。プレビューの状態を残しておくため
 	sim::Look look;
 	TimeLog times;
-	bool failed = false;  // 同じ失敗を毎フレームログに出さない
+	bool failed = false, lacked = false;  // 同じことを毎フレームログに出さない
+	bool drawing = false;
 };
 
 // 今ある「流体」。エフェクトのID → データ。gpu().mutex を持って使う
@@ -77,9 +82,11 @@ void clear(Instance& inst) {
 	inst.saving.reset();
 	std::wstring different = std::to_wstring(same.different);
 	if (same.different) different += L"（最初は " + std::to_wstring(same.first) + L" フレーム目）";
-	log::info(L"キャッシュを消した：VRAM %d フレーム分 %.0f MB、メモリ %d フレーム分 %.0f MB。計算した数 %lld、そのうち前の結果と比べた数 %lld、違った数 %ls", static_cast<int>(vram),
-			  static_cast<double>(vram) * mb, static_cast<int>(memory), static_cast<double>(memory) * mb, simulation.computed(),
-			  same.compared, different.c_str());
+	// 別のレイヤーの過去の絵は、消すとまた描かれるまで作れないので残す
+	const auto& pictures = inst.layers.pictures;
+	const std::wstring kept = pictures.count() ? L"。発生源の絵 " + std::to_wstring(pictures.count()) + L" 枚 " + std::to_wstring(std::lround(pictures.bytes() / 1e6)) + L" MB は残した" : L"";
+	log::info(L"キャッシュを消した：VRAM %d フレーム分 %.0f MB、メモリ %d フレーム分 %.0f MB。計算した数 %lld、そのうち前の結果と比べた数 %lld、違った数 %ls%ls", static_cast<int>(vram),
+			  static_cast<double>(vram) * mb, static_cast<int>(memory), static_cast<double>(memory) * mb, simulation.computed(), same.compared, different.c_str(), kept.c_str());
 }
 
 sim::CacheLimits read_limits() {
@@ -133,35 +140,75 @@ overlay::Cache read_cache(const sim::Simulation& simulation, int frames, int now
 	return c;
 }
 
-bool paint(ID3D11Texture2D* target, Instance& inst, const FILTER_PROC_VIDEO& video, bool saving, std::wstring& error) {
-	const auto& ui = ui::fluid();
-	const auto record = inst.history.read(video, saving);
-	if (!target) {
-		error = L"オブジェクトの画像がない";
-		return false;
+// 頼まれたフレームまで計算する。別のレイヤーの絵がなければ、鍵を放して作り直してから続ける。どうしても作れなければ、lacks を true にして止まる
+bool compute(FILTER_PROC_VIDEO& video, Instance& inst, sim::Fluid& fluid, sim::Pool::Request& request, bool saving, bool& lacks, std::wstring& error) {
+	for (bool first = true;; first = false) {
+		const auto begin = std::chrono::steady_clock::now();
+		if (!first) {
+			lacks = !inst.layers.prepare(video, *request.record, *fluid.simulation.lacks(), request.frame);
+			if (lacks) return true;
+			request.record = inst.history.read(video, saving, inst.layers);
+		}
+		const double used = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+		const std::lock_guard lock(gpu().mutex);
+		auto& device = gpu().device;
+		const sim::StateScope scope(device);
+		if (!(first ? gpu().pool.advance(device, fluid, request, error) : gpu().pool.resume(device, fluid, request, used, error))) return false;
+		if (!fluid.simulation.lacks() || (!first && !gpu().pool.can_wait(fluid))) return true;
 	}
-	sim::ComPtr<ID3D11Device> d3d;
-	target->GetDevice(&d3d);
+}
+
+bool paint(FILTER_PROC_VIDEO& video, Instance& inst, bool saving, std::wstring& error) {
+	const auto& ui = ui::fluid();
+	const OBJECT_INFO& object = *video.object;
+	const int count = std::max(object.frame_e - object.frame_s + 1, 1);
+	sim::CacheLimits limits = read_limits();
+	const bool separate = saving && ui.save_size->value != ui::kSaveSame;
+	{
+		ID3D11Texture2D* const target = video.get_image_texture2d();
+		if (!target) {
+			error = L"オブジェクトの画像がない";
+			return false;
+		}
+		sim::ComPtr<ID3D11Device> d3d;
+		target->GetDevice(&d3d);
+		const std::lock_guard lock(gpu().mutex);
+		if (!gpu().device.attach(d3d.Get(), error)) return false;
+		if (!separate) inst.saving.reset();
+		else if (!inst.saving) inst.saving = std::make_unique<sim::Fluid>(gpu().pool);
+		inst.layers.pictures.set_limit(limits.memory * 0.5);  // 「メモリの上限」を、流れの状態と分け合う
+	}
+	// 本体の関数は、鍵を持たないで呼ぶ
+	inst.layers.read(video, used_layers(video), saving);
+	limits.memory = std::max(limits.memory - inst.layers.pictures.bytes(), 0.0);
+	sim::Fluid& fluid = separate ? *inst.saving : inst.preview;
+	const precompute::Status job = saving ? precompute::Status{} : precompute::status(object.effect_id, object.frame);
+	sim::Pool::Request request{ inst.history.read(video, saving, inst.layers), object.frame, limits, ui.wait->value, video.scene->rendering_id, &inst.layers.pictures };
+	// 書き出しと事前計算では、必ず最後まで計算する。事前計算の間のほかの描画では、計算の済んだ所を出す
+	if (saving || job.asked) request.seconds = sim::Simulation::kNoLimit;
+	else if (job.running) request.frame = std::clamp(job.done - 1, 0, count - 1);
+	bool lacks = false;
+	if (!compute(video, inst, fluid, request, saving, lacks, error)) return false;
+
+	ID3D11Texture2D* const target = video.get_image_texture2d();  // 本体の関数を呼んだので、受け取り直す
 	const std::lock_guard lock(gpu().mutex);
 	auto& device = gpu().device;
-	if (!device.attach(d3d.Get(), error)) return false;
 	const sim::StateScope scope(device);
-	const bool separate = saving && ui.save_size->value != ui::kSaveSame;
-	if (!separate) inst.saving.reset();
-	else if (!inst.saving) inst.saving = std::make_unique<sim::Fluid>(gpu().pool);
-	sim::Fluid& fluid = separate ? *inst.saving : inst.preview;
-	// 書き出しでは、必ず最後まで計算する
-	const double seconds = saving ? sim::Simulation::kNoLimit : ui.wait->value;
-	if (!gpu().pool.advance(device, fluid, { record, video.object->frame, read_limits(), seconds, video.scene->rendering_id }, error)) return false;
 	auto& simulation = fluid.simulation;
-	for (const double ms : simulation.take_times()) inst.times.add(ms, record->setup, simulation.solver().grid());
+	for (const double ms : simulation.take_times()) inst.times.add(ms, request.record->setup, simulation.solver().grid());
 	if (!inst.look.draw(device, simulation.solver(), simulation.state(), read_view(), read_look(), target, error)) return false;
-	if (ui.view->value == ui::kViewCache) overlay::draw_cache(device, target, read_cache(simulation, video.object->frame_e - video.object->frame_s + 1, video.object->frame));
-	if (!simulation.done()) {
+	if (ui.view->value == ui::kViewCache) overlay::draw_cache(device, target, read_cache(simulation, count, object.frame));
+	if (job.running && !job.asked) {
+		overlay::draw_progress(device, target, L"事前計算中", job.done, job.total);
+	} else if (lacks) {
+		overlay::draw_warning(device, target, L"過去の絵が足りません（「事前計算」を押してください）");
+		if (!inst.lacked) log::warn(L"発生源のレイヤーの、過去の絵が足りません（%d フレーム目）。「品質」の「事前計算」を押してください", std::max(*simulation.lacks(), 0));
+	} else if (!simulation.done()) {
 		const auto [done, total] = simulation.progress();
-		overlay::draw_progress(device, target, done, total);
+		overlay::draw_progress(device, target, L"計算中", done, total);
 		redraw::ask();
 	}
+	inst.lacked = lacks;
 	return true;
 }
 
@@ -170,8 +217,14 @@ bool draw(FILTER_PROC_VIDEO* video) {
 	const int w = video->scene->width, h = video->scene->height;
 	if (!inst || w <= 0 || h <= 0) return false;
 	video->set_image_data(nullptr, w, h);
+	if (inst->drawing) return true;	 // 2つの「流体」が、お互いを発生源にしている。ここでは何も出さない
+	struct Mark {
+		bool& on;
+		explicit Mark(bool& flag) : on(flag) { on = true; }
+		~Mark() { on = false; }
+	} const mark(inst->drawing);
 	std::wstring error;
-	const bool ok = paint(video->get_image_texture2d(), *inst, *video, host().saving(), error);
+	const bool ok = paint(*video, *inst, host().saving(), error);
 	if (!ok) {
 		if (!inst->failed) log::error(L"流体を描けない：%ls", error.c_str());
 		video->clear_image_resource(L"object", PIXEL_RGBA(0, 0, 0, 0));
@@ -229,6 +282,11 @@ bool clear_fluid(int64_t effect_id) {
 	if (i == instances().end()) return false;
 	clear(*i->second);
 	return true;
+}
+
+bool is_fluid(int64_t effect_id) {
+	const std::lock_guard lock(gpu().mutex);
+	return instances().count(effect_id) != 0;
 }
 
 void clear_all_fluids() {

@@ -1,5 +1,6 @@
 #include "sim/look.h"
 
+#include <algorithm>
 #include <cstdint>
 
 #include "shaders/smoke_cs.h"
@@ -46,6 +47,7 @@ bool Look::draw(Device& device, Solver& solver, const FluidState& state, View vi
 		c.colors[k][0] = params.colors[k].r;
 		c.colors[k][1] = params.colors[k].g;
 		c.colors[k][2] = params.colors[k].b;
+		if (solver.has_color(k)) std::fill_n(c.colors[k], 3, 0.0f);	 // 色は state.tint にある
 	}
 	c.screen[0] = d.Width;
 	c.screen[1] = d.Height;
@@ -54,12 +56,13 @@ bool Look::draw(Device& device, Solver& solver, const FluidState& state, View vi
 	if (!device.create_constants(&c, sizeof(c), constants, error)) return false;
 	if (view == View::Result) {
 		pass.shader = smoke_.Get();
-		pass.inputs = { state.smoke.srv.Get() };
+		pass.inputs = { state.smoke.srv.Get(), state.tint.srv.Get() };
 	} else {
 		pass.shader = view_.Get();
 		pass.inputs = { state.velocity.srv.Get(), state.heat.srv.Get(), view == View::Pressure ? solver.next_pressure(device, state).srv.Get() : nullptr };
 	}
 	pass.constants = { solver.constants(), solver.sources(), constants.Get() };
+	pass.pictures = solver.pictures();
 	run(device, pass);
 	if (!direct) device.context()->CopyResource(target, own_.texture.Get());
 	return true;

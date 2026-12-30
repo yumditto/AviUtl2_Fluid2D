@@ -2,7 +2,9 @@
 //   fluidcli 出力先のフォルダー [名前=値 …]
 //   例：fluidcli out width=1280 height=720 last=119 view=velocity,heat
 //   x=-500,500 のように2つ書くと、最初のフレームから最後のフレームまで、まっすぐ動かす
-//   発生源は4つまで。2.x=100 のように、番号を付けて書く（1番目は付けなくてよい）。kind は point・line・ring・box・bottom・top・left・right
+//   発生源は4つまで。2.x=100 のように、番号を付けて書く（1番目は付けなくてよい）。kind は point・line・ring・box・bottom・top・left・right・layer
+//   layer は picture=名前 picture_size=幅x高さ channel=alpha（luma・color）で、RGBA 8bit をそのまま並べたファイル（乗算しないアルファ）を発生源にする
+//   名前に %d があれば、フレームの番号に置きかえて、フレームごとに読む。box_width・box_height は拡大率（1=等倍）
 //   絵は「view の名前_フレーム番号.png」。view を並べると、1回の計算で全部を書く
 #include <d3d11.h>
 
@@ -22,6 +24,7 @@
 #ifdef __GNUC__
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 #endif
+#include "core/half.h"
 #include "sim/look.h"
 #include "sim/readback.h"
 #include "sim/simulation.h"
@@ -37,6 +40,35 @@ int fail(const std::wstring& error) {
 	return 1;
 }
 
+// 発生源にする絵のファイル
+struct PictureFile {
+	std::string name;
+	int width = 0, height = 0;
+
+	bool moving() const { return name.find("%d") != std::string::npos; }
+	uint64_t id(size_t source, int frame) const { return (source + 1) * 1000000 + (moving() ? static_cast<uint64_t>(std::max(frame, 0)) : 0); }
+	// 本体と同じ、乗算済みアルファの16bit小数の画像にして、残す
+	bool load(Device& device, Pictures& pictures, size_t source, int frame, Channel channel, std::wstring& error) const {
+		std::string path = name;
+		if (moving()) path.replace(path.find("%d"), 2, std::to_string(std::max(frame, 0)));
+		const size_t count = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
+		std::vector<unsigned char> bytes(count);
+		std::FILE* const file = std::fopen(path.c_str(), "rb");
+		const bool read = file && count > 0 && std::fread(bytes.data(), 1, count, file) == count;
+		if (file) std::fclose(file);
+		if (!read) {
+			error = L"発生源の絵を読めない";
+			return false;
+		}
+		std::vector<uint16_t> pixels(count);
+		for (size_t i = 0; i < count; i++) pixels[i] = float_to_half(static_cast<float>(bytes[i]) / 255.0f * (i % 4 == 3 ? 1.0f : static_cast<float>(bytes[i | 3]) / 255.0f));
+		Device::Texture image;
+		if (!device.create_texture(static_cast<UINT>(width), static_cast<UINT>(height), DXGI_FORMAT_R16G16B16A16_FLOAT, image, error)) return false;
+		device.context()->UpdateSubresource(image.texture.Get(), 0, nullptr, pixels.data(), static_cast<UINT>(width) * 8, 0);
+		return pictures.add(device, id(source, frame), image.texture.Get(), channel, 1.0, 0, error);
+	}
+};
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -47,6 +79,7 @@ int main(int argc, char** argv) {
 	int first = 0, last = 119, step = 1;
 	std::vector<std::pair<std::string, View>> outputs;
 	bool hardware = false;
+	PictureFile files[kMaxSources];
 	const std::map<std::string, View> views = { { "result", View::Result }, { "velocity", View::Velocity }, { "pressure", View::Pressure }, { "heat", View::Heat }, { "source", View::Source } };
 	std::map<std::string, int*> ints = { { "width", &setup.width }, { "height", &setup.height }, { "rate", &setup.rate }, { "scale", &setup.scale },
 										 { "first", &first },		{ "last", &last },			 { "step", &step },		  { "substeps", &setup.substeps } };
@@ -61,7 +94,7 @@ int main(int argc, char** argv) {
 	};
 	// 選ぶ値
 	const auto kind = [](S& s, const std::string& v) {
-		const std::map<std::string, SourceKind> names = { { "none", SourceKind::None }, { "point", SourceKind::Point }, { "line", SourceKind::Line }, { "ring", SourceKind::Ring }, { "box", SourceKind::Box }, { "bottom", SourceKind::Edge }, { "top", SourceKind::Edge }, { "left", SourceKind::Edge }, { "right", SourceKind::Edge } };
+		const std::map<std::string, SourceKind> names = { { "none", SourceKind::None }, { "point", SourceKind::Point }, { "line", SourceKind::Line }, { "ring", SourceKind::Ring }, { "box", SourceKind::Box }, { "bottom", SourceKind::Edge }, { "top", SourceKind::Edge }, { "left", SourceKind::Edge }, { "right", SourceKind::Edge }, { "layer", SourceKind::Layer } };
 		if (!names.count(v)) return false;
 		s.kind = names.at(v);
 		s.edge = v == "top" ? Edge::Top : v == "left" ? Edge::Left : v == "right" ? Edge::Right : Edge::Bottom;
@@ -92,6 +125,12 @@ int main(int argc, char** argv) {
 		else if (part == "kind" && kind(begin.sources[source], value)) {}
 		else if (part == "timing" && (value == "always" || value == "once" || value == "interval"))
 			begin.sources[source].timing = value == "once" ? Timing::Once : value == "interval" ? Timing::Interval : Timing::Always;
+		else if (part == "picture") files[source].name = value;
+		else if (part == "picture_size") std::sscanf(value.c_str(), "%dx%d", &files[source].width, &files[source].height);
+		else if (part == "channel" && (value == "alpha" || value == "luma" || value == "color")) {
+			begin.sources[source].channel = value == "luma" ? Channel::Luma : value == "color" ? Channel::Color : Channel::Alpha;
+			setup.tint = setup.tint || value == "color";
+		}
 		else if (part == "color") {	 // 16進の6桁
 			const long c = std::strtol(value.c_str(), nullptr, 16);
 			look_params.colors[source] = { static_cast<float>(c >> 16 & 255) / 255.0f, static_cast<float>(c >> 8 & 255) / 255.0f, static_cast<float>(c & 255) / 255.0f };
@@ -118,6 +157,13 @@ int main(int argc, char** argv) {
 		for (size_t k = 0; k < kMaxSources; k++)
 			for (const auto& [name, value] : source_tracks) p.sources[k].*value = std::lerp(begin.sources[k].*value, end.sources[k].*value, static_cast<float>(t));
 	}
+	for (int i = 0; i <= last; i++)
+		for (size_t k = 0; k < kMaxSources; k++) {
+			if (begin.sources[k].kind != SourceKind::Layer) continue;
+			SourceParams& s = record.frames[static_cast<size_t>(i)].sources[k];
+			s.picture = files[k].id(k, i);
+			s.body = 1;
+		}
 	record.link_motion();
 	record.shorten();
 	const auto shared = std::make_shared<const Record>(record);
@@ -134,12 +180,19 @@ int main(int argc, char** argv) {
 	const UINT w = static_cast<UINT>(setup.width), h = static_cast<UINT>(setup.height);
 	if (!device.create_texture(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, target, error)) return fail(error);
 
+	Pictures pictures;
 	Simulation simulation;
 	Look look;
 	double sum = 0.0;
 	int measured = 0;
 	for (int frame = first; frame <= last; frame += step) {
-		if (!simulation.advance(device, shared, frame, {}, error)) return fail(error);
+		for (;;) {
+			if (!simulation.advance(device, shared, frame, {}, error, Simulation::kNoLimit, &pictures)) return fail(error);
+			if (!simulation.lacks()) break;
+			const int at = *simulation.lacks();
+			for (size_t k = 0; k < kMaxSources; k++)
+				if (begin.sources[k].kind == SourceKind::Layer && !pictures.has(files[k].id(k, at)) && !files[k].load(device, pictures, k, at, begin.sources[k].channel, error)) return fail(error);
+		}
 		for (const double ms : simulation.take_times()) sum += ms, measured++;
 		for (const auto& [name, view] : outputs) {
 			if (!look.draw(device, simulation.solver(), simulation.state(), view, look_params, target.texture.Get(), error)) return fail(error);

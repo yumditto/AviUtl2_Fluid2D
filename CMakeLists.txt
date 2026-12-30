@@ -38,6 +38,7 @@ add_library(f2dcore STATIC
 	src/core/emission.cpp
 	src/core/grid.cpp
 	src/core/half.cpp
+	src/core/past.cpp
 	src/core/record.cpp
 	src/core/share.cpp
 	src/core/stepping.cpp
@@ -50,6 +51,7 @@ if(WIN32)
 	set(F2D_SHADERS
 		advect_heat_cs
 		advect_smoke_cs
+		advect_tint_cs
 		advect_velocity_cs
 		correct_heat_cs
 		correct_velocity_cs
@@ -62,6 +64,7 @@ if(WIN32)
 		mg_restrict_cs
 		mg_smooth_cs
 		project_cs
+		resample_cs
 		smoke_cs
 		view_cs
 	)
@@ -86,7 +89,7 @@ if(WIN32)
 	endif()
 
 	set(F2D_SHADER_HEADERS)
-	file(GLOB F2D_SHADER_INCLUDES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/shaders/*.hlsli)
+	file(GLOB F2D_SHADER_INCLUDES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/shaders/*.hlsli ${CMAKE_SOURCE_DIR}/src/shaders/advect_smoke_cs.hlsl)
 	foreach(name ${F2D_SHADERS})
 		set(src ${CMAKE_SOURCE_DIR}/src/shaders/${name}.hlsl)
 		set(out ${F2D_SHADER_DIR}/${name}.h)
@@ -109,6 +112,7 @@ if(WIN32)
 		src/sim/gpu_clock.cpp
 		src/sim/look.cpp
 		src/sim/multigrid.cpp
+		src/sim/pictures.cpp
 		src/sim/pool.cpp
 		src/sim/readback.cpp
 		src/sim/simulation.cpp
@@ -129,12 +133,16 @@ if(F2D_BUILD_PLUGIN)
 		src/plugin/buttons.cpp
 		src/plugin/fluid_object.cpp
 		src/plugin/fluidize.cpp
+		src/plugin/groups.cpp
 		src/plugin/history.cpp
 		src/plugin/host.cpp
 		src/plugin/items.cpp
+		src/plugin/layers.cpp
 		src/plugin/log.cpp
 		src/plugin/main.cpp
+		src/plugin/message_window.cpp
 		src/plugin/overlay.cpp
+		src/plugin/precompute.cpp
 		src/plugin/redraw.cpp
 	)
 	set_target_properties(f2dplugin PROPERTIES OUTPUT_NAME ${F2D_PRODUCT} PREFIX "")

@@ -48,7 +48,7 @@ void Fingerprint::add(Device& device, int frame, const FluidState& state) {
 	}
 	const UINT zero[4] = {};
 	device.context()->ClearUnorderedAccessViewUint(sum_view_.Get(), zero);
-	run(device, { shader_.Get(), {}, { state.velocity.srv.Get(), state.heat.srv.Get(), state.smoke.srv.Get() }, sum_view_.Get(),
+	run(device, { shader_.Get(), {}, { state.velocity.srv.Get(), state.heat.srv.Get(), state.smoke.srv.Get(), state.tint.srv.Get() }, sum_view_.Get(),
 				  groups_of(std::max(state.velocity.width, state.smoke.width)), groups_of(std::max(state.velocity.height, state.smoke.height)) });
 	device.context()->CopyResource(out.Get(), sum_.Get());
 	waiting_.push_back({ frame, std::move(out) });

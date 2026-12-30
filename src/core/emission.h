@@ -25,10 +25,20 @@ struct Emitter {
 static_assert(sizeof(Emitter) == 128);
 using Emitters = std::array<Emitter, kMaxSources>;
 
+// 発生源にする絵の、画面での大きさ（px）。sim/stamp.h が作る。half が0なら、絵がない
+struct LayerSize {
+	float width = 0.0f, height = 0.0f;	 // 絵の大きさ
+	float half_x = 0.0f, half_y = 0.0f;	 // ぼかしで広がった分も入れた大きさの、半分
+	bool color = false;					 // 色も持つか
+};
+using LayerSizes = std::array<LayerSize, kMaxSources>;
+
 // frame（始まりが0）の計算の、step 回目（0から）
-Emitters make_emitters(const SimSetup& setup, const Grid& grid, const FrameParams& params, int frame, int step);
+Emitters make_emitters(const SimSetup& setup, const Grid& grid, const FrameParams& params, int frame, int step, const LayerSizes& layers = {});
 
 // 発生源が、from から to 秒までの間（from は入れず、to は入れる）に出しているか
 bool emits(const SourceParams& source, double from, double to);
+// frame の計算の間に、少しでも出すか
+bool emits(const SimSetup& setup, const SourceParams& source, int frame);
 
 } // namespace f2d

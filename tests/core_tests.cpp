@@ -11,6 +11,8 @@
 #include "core/emission.h"
 #include "core/grid.h"
 #include "core/half.h"
+#include "core/past.h"
+#include "core/placement.h"
 #include "core/record.h"
 #include "core/share.h"
 #include "core/stepping.h"
@@ -47,6 +49,56 @@ void test_alias() {
 	CHECK(number_like(1.0, "") == "1.00");
 
 	CHECK(hash_text("a") != hash_text("b") && hash_text("abc") == hash_text("abc"));
+}
+
+// ずらす・拡大・回すの組み合わせ
+void test_placement() {
+	using namespace f2d;
+	const auto close = [](double a, double b) { return std::abs(a - b) < 1e-9; };
+	const Placement outer{ 10.0, 20.0, 2.0, 90.0 }, inner{ 3.0, 4.0, 0.5, -30.0 };
+	const Placement both = outer * inner;
+	CHECK(close(both.x, 10.0 - 8.0) && close(both.y, 20.0 + 6.0) && close(both.scale, 1.0) && close(both.angle, 60.0));
+	const Placement none = both.inverse() * both;
+	CHECK(close(none.x, 0.0) && close(none.y, 0.0) && close(none.scale, 1.0) && close(none.angle, 0.0));
+	CHECK((Placement{ 0.0, 0.0, 1.0, 300.0 } * Placement{ 0.0, 0.0, 1.0, 300.0 }).angle == 600.0);	// 何周もする動き
+	const Placement flat{ 5.0, 0.0, 0.0, 0.0 };
+	CHECK(std::isfinite(flat.inverse().x) && flat.inverse().scale == 1.0);
+}
+
+// 別のレイヤーの過去の絵の、得方
+void test_past() {
+	using namespace f2d;
+	using How = PastPlan::How;
+	const auto plan = [](std::string_view text, std::vector<EffectKind> kinds) { return plan_past(parse_alias(text), kinds); };
+	const EffectKind input{ EffectKind::Input, true }, filter{ EffectKind::Filter, true }, off{ EffectKind::Filter, false }, output{ EffectKind::Output, true };
+	const std::string shape = "[0]\neffect.name=図形\nサイズ=100\n", moving = "[0]\neffect.name=図形\nサイズ=100.00,200.00,直線移動,0\n", draw = "[9]\neffect.name=標準描画\nX=0.00,50.00,直線移動,0\n";
+	const std::string blur = "[1]\neffect.name=ぼかし\n範囲=5\n", odd = "[1]\neffect.name=知らない効果\n範囲=5\n";
+	CHECK(plan(shape + draw, { input, output }).how == How::Still);	 // 位置の移動では、絵は変わらない
+	CHECK(plan(shape + blur + draw, { input, filter, output }).how == How::Still);
+	const PastPlan remake = plan(moving + blur + draw, { input, filter, output });
+	CHECK(remake.how == How::Remake && remake.moving.size() == 1 && remake.moving[0].effect == 0 && remake.moving[0].item == 0 && !remake.video);
+	CHECK(plan(shape + odd + draw, { input, filter, output }).how == How::Record && !plan(shape + odd + draw, { input, filter, output }).why.empty());
+	CHECK(plan(shape + odd + draw, { input, off, output }).how == How::Still);	// 切ってある効果は効かない
+	CHECK(plan(shape + draw, { input }).how == How::Record && plan("", {}).how == How::Record && plan(draw, { output }).how == How::Record);
+	const auto text = [&](const std::string& speed, const std::string& words) { return plan("[0]\neffect.name=テキスト\n表示速度=" + speed + "\nテキスト=" + words + "\n", { input }).how; };
+	CHECK(text("0.00", "10,20個") == How::Still && text("5.00", "あ") == How::Record && text("0.00", "<?mes(1)?>") == How::Record);
+	const auto video = [&](const std::string& items) { return plan("[0]\neffect.name=動画ファイル\nファイル=C:\\1,2.mp4\n" + items, { input }); };
+	CHECK(video("再生位置=0.00\n再生速度=100.00\n").how == How::Remake && video("").video && video("").moving.empty());
+	CHECK(video("再生速度=100.00,50.00,直線移動,0\n").how == How::Record);
+
+	// 絵の中身：位置と、切ってある効果は入れない
+	const auto content = [](const std::string& t, std::vector<EffectKind> kinds) { return content_text(parse_alias(t), kinds); };
+	CHECK(content(shape + blur + draw, { input, off, output }) == content(shape, { input }) && content(shape + blur, { input, filter }) != content(shape, { input }));
+
+	// 動画の時刻
+	VideoTime t{ 2.0, 0.5, false, false };
+	CHECK(video_seconds(t, 1.0, 10.0) == 2.5 && video_seconds(t, 16.0, 10.0) < 0.0 && video_seconds(t, 1.0, 0.0) < 0.0);
+	t.loops = true;
+	CHECK(video_seconds(t, 18.0, 10.0) == 1.0);
+	t.moves = true;	 // 再生位置に移動があれば、その値
+	CHECK(video_seconds(t, 18.0, 10.0) == 2.0);
+	t = { 1.0, -1.0, false, false };
+	CHECK(video_seconds(t, 2.0, 10.0) < 0.0);
 }
 
 void test_log_values() {
@@ -434,6 +486,8 @@ int main() {
 	test_share();
 	test_checkpoints();
 	test_alias();
+	test_placement();
+	test_past();
 	test_log_values();
 	test_grid();
 	test_borders();

@@ -25,6 +25,7 @@ void Record::link_motion() {
 			Move m;
 			if (i < 1 || i >= count) return m;
 			const SourceParams &a = source(i - 1), &b = source(i);
+			if (a.kind != b.kind || a.body != b.body) return m;	 // 別の物に替わった
 			m.dx = b.x - a.x;
 			m.dy = b.y - a.y;
 			m.dx2 = b.x2 - a.x2;

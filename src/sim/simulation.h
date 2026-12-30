@@ -31,11 +31,14 @@ public:
 	// frame（始まりが0）の状態にする。StateScope の中で呼ぶ
 	// いちばん近い状態から計算する。設定が変わったときは、変わったフレームから後ろだけを捨てる
 	// seconds：この秒数を過ぎたら、途中のフレームで止める（1フレームは必ず進む）。同じ frame でまた呼ぶと、続きから進む
-	bool advance(Device& device, std::shared_ptr<const Record> record, int frame, const CacheLimits& limits, std::wstring& error, double seconds = kNoLimit);
+	// pictures：別のレイヤーの絵。まだない絵が要るフレームの手前で止まる（lacks() がその番号）。用意して、また呼ぶと続きから進む
+	bool advance(Device& device, std::shared_ptr<const Record> record, int frame, const CacheLimits& limits, std::wstring& error, double seconds = kNoLimit, Pictures* pictures = nullptr);
 	bool advance(Device& device, const Record& record, int frame, std::wstring& error) { return advance(device, std::make_shared<Record>(record), frame, {}, error); }
 
 	// 頼まれたフレームまで計算できたか
 	bool done() const { return frame_ == target_; }
+	// 絵がなくて止まったときの、その絵が要るフレーム（始まる前なら、マイナスもある）
+	std::optional<int> lacks() const { return lacks_; }
 	// 始まる前も入れた、計算するフレームの数と、済んだ数
 	struct Progress {
 		int done = 0, total = 0;
@@ -80,6 +83,7 @@ private:
 	int generation_ = 0;  // 作ったときのデバイスの世代。0なら、まだ作っていない
 	int preroll_ = 0;	  // 始まる前に計算するフレームの数
 	int frame_ = 0, target_ = 0;  // 最後に advance で着いたフレームと、頼まれたフレーム
+	std::optional<int> lacks_;
 	long long computed_ = 0;
 };
 

@@ -11,7 +11,7 @@ namespace f2d::overlay {
 
 namespace {
 
-constexpr COLORREF kBack = RGB(24, 26, 32), kText = RGB(240, 240, 240), kBar = RGB(38, 84, 140);
+constexpr COLORREF kBack = RGB(24, 26, 32), kText = RGB(240, 240, 240), kBar = RGB(38, 84, 140), kWarning = RGB(150, 62, 30);
 constexpr COLORREF kEmpty = RGB(60, 63, 72), kMemory = RGB(214, 150, 50), kVram = RGB(70, 160, 240), kNow = RGB(255, 255, 255);
 
 // 不透明な小さい絵。文字は GDI で描く
@@ -99,18 +99,25 @@ bool size_of(ID3D11Texture2D* target, int& width, int& height) {
 
 int line_height(int width, int height) { return std::max(std::min(width, height) / 22, 16); }
 
-} // namespace
-
-void draw_progress(sim::Device& device, ID3D11Texture2D* target, int done, int total) {
+// 下の端の帯。左から part（0〜1）までを color で塗る
+void draw_band(sim::Device& device, ID3D11Texture2D* target, const std::wstring& text, double part, COLORREF color) {
 	int w = 0, h = 0;
 	if (!size_of(target, w, h)) return;
 	const int band = std::min(line_height(w, h) * 5 / 4, h);
 	Canvas c(w, band);
-	c.fill(0, 0, static_cast<int>(static_cast<long long>(w) * done / std::max(total, 1)), band, kBar);
+	c.fill(0, 0, static_cast<int>(w * part), band, color);
 	c.set_font(band * 3 / 5);
-	c.text(0, 0, w, band, L"計算中 " + std::to_wstring(done) + L" / " + std::to_wstring(total), DT_CENTER);
+	c.text(0, 0, w, band, text, DT_CENTER);
 	c.copy_to(device, target, h - band);
 }
+
+} // namespace
+
+void draw_progress(sim::Device& device, ID3D11Texture2D* target, const std::wstring& name, int done, int total) {
+	draw_band(device, target, name + L" " + std::to_wstring(done) + L" / " + std::to_wstring(total), static_cast<double>(done) / std::max(total, 1), kBar);
+}
+
+void draw_warning(sim::Device& device, ID3D11Texture2D* target, const std::wstring& text) { draw_band(device, target, text, 1.0, kWarning); }
 
 void draw_cache(sim::Device& device, ID3D11Texture2D* target, const Cache& cache) {
 	int w = 0, h = 0;
