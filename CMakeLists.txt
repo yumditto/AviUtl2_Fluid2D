@@ -38,6 +38,7 @@ add_library(f2dcore STATIC
 	src/core/grid.cpp
 	src/core/half.cpp
 	src/core/record.cpp
+	src/core/share.cpp
 	src/core/stepping.cpp
 )
 target_include_directories(f2dcore PUBLIC src)
@@ -107,6 +108,7 @@ if(WIN32)
 		src/sim/gpu_clock.cpp
 		src/sim/look.cpp
 		src/sim/multigrid.cpp
+		src/sim/pool.cpp
 		src/sim/readback.cpp
 		src/sim/simulation.cpp
 		src/sim/solver.cpp
@@ -130,12 +132,14 @@ if(F2D_BUILD_PLUGIN)
 		src/plugin/items.cpp
 		src/plugin/log.cpp
 		src/plugin/main.cpp
+		src/plugin/overlay.cpp
+		src/plugin/redraw.cpp
 	)
 	set_target_properties(f2dplugin PROPERTIES OUTPUT_NAME ${F2D_PRODUCT} PREFIX "")
 	target_include_directories(f2dplugin PRIVATE src ${F2D_GENERATED})
 	# SDKのヘッダーの警告は出さない
 	target_include_directories(f2dplugin SYSTEM PRIVATE third_party/aviutl2_sdk)
-	target_link_libraries(f2dplugin PRIVATE f2dsim dxgi)
+	target_link_libraries(f2dplugin PRIVATE f2dsim dxgi gdi32 user32)
 endif()
 
 #----------------------------------------------------------------------

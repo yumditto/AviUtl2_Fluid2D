@@ -8,7 +8,8 @@ float corrected(uint axis, int2 c, float2 p) {
 	const float back = velocity_axis(moved, axis, trace(velocity, p, dt));
 	const float v = moved[c][axis] + 0.5 * (velocity[c][axis] - back);
 	float2 f;
-	const float4 near = velocity_around(velocity, axis, trace(velocity, p, -dt), f);
+	const float2 from = trace(velocity, p, -dt);
+	const float4 near = velocity_around(velocity, axis, from, f) * still_outside(from);
 	return clamp(v, min(min(near.x, near.y), min(near.z, near.w)), max(max(near.x, near.y), max(near.z, near.w)));
 }
 

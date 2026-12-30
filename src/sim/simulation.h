@@ -1,6 +1,7 @@
 // 1つの流体。設定の記録とフレーム番号を渡すと、そのフレームの状態まで計算する
 // 状態は「フレーム → 状態」の棚（Checkpoints）で持つので、どの順番で呼ばれても同じ結果になる
 #pragma once
+#include <limits>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -25,22 +26,36 @@ struct CacheLimits {
 
 class Simulation {
 public:
+	static constexpr double kNoLimit = std::numeric_limits<double>::infinity();
+
 	// frame（始まりが0）の状態にする。StateScope の中で呼ぶ
 	// いちばん近い状態から計算する。設定が変わったときは、変わったフレームから後ろだけを捨てる
-	bool advance(Device& device, std::shared_ptr<const Record> record, int frame, const CacheLimits& limits, std::wstring& error);
+	// seconds：この秒数を過ぎたら、途中のフレームで止める（1フレームは必ず進む）。同じ frame でまた呼ぶと、続きから進む
+	bool advance(Device& device, std::shared_ptr<const Record> record, int frame, const CacheLimits& limits, std::wstring& error, double seconds = kNoLimit);
 	bool advance(Device& device, const Record& record, int frame, std::wstring& error) { return advance(device, std::make_shared<Record>(record), frame, {}, error); }
 
-	// 最後に advance したフレームの状態
-	const FluidState& state() const { return states_.vram().at(frame_); }
-	Solver& solver() { return solver_; }
-	// 残している状態を全部手放す。次は始めから計算する。本体の命令の列は使わない
-	void clear();
-
-	struct Usage {
-		size_t vram_count = 0, memory_count = 0;  // 残している状態の数
-		size_t state_bytes = 0;					  // 1つの大きさ
+	// 頼まれたフレームまで計算できたか
+	bool done() const { return frame_ == target_; }
+	// 始まる前も入れた、計算するフレームの数と、済んだ数
+	struct Progress {
+		int done = 0, total = 0;
 	};
-	Usage usage() const { return { states_.vram().size(), states_.memory().size(), generation_ ? FluidState::bytes(solver_.grid()) : 0 }; }
+	Progress progress() const { return { frame_ + preroll_, target_ + preroll_ }; }
+	// 最後に advance して着いたフレームの状態
+	const FluidState& state() const { return states_.vram().at(frame_); }
+	// ほかの流体と分け合うので、advance のすぐあとに使う（その間に別の流体を advance すると、値が変わる）
+	Solver& solver() { return *solver_; }
+	const Checkpoints<FluidState>& cached() const { return states_; }
+	// 残している状態を手放す。次は始めから（VRAMだけなら、メモリの控えから）計算する。本体の命令の列は使わない
+	// 計算の結果の短い値（fingerprint）は残す。設定が同じなら、次に計算し直したときも同じ結果になるはずなので
+	void clear() { states_.clear(); }
+	void clear_vram() { states_.clear_vram(); }
+	void clear_memory() { states_.clear_memory(); }
+	// 1つの状態の大きさ（バイト）
+	double state_bytes() const { return solver_ ? static_cast<double>(FluidState::bytes(solver_->grid())) : 0.0; }
+	// 使っている量（使い回す入れ物も入れる）
+	double vram_bytes() const { return state_bytes() * static_cast<double>(states_.vram_total()); }
+	double memory_bytes() const { return state_bytes() * static_cast<double>(states_.memory_total()); }
 	// 計算したフレームの数（作ってからの合計）
 	long long computed() const { return computed_; }
 	// 計算し直したときに、前と同じ結果だったか
@@ -56,14 +71,15 @@ private:
 	void keep_in_memory(Device& device, int frame);
 
 	std::shared_ptr<const Record> record_;
-	Solver solver_;
+	std::shared_ptr<Solver> solver_;
 	Checkpoints<FluidState> states_;
 	Fingerprint fingerprint_;
 	Pacer pacer_;
 	GpuClock clock_;
 	std::vector<double> times_;
 	int generation_ = 0;  // 作ったときのデバイスの世代。0なら、まだ作っていない
-	int frame_ = 0;		  // 最後に advance したフレーム
+	int preroll_ = 0;	  // 始まる前に計算するフレームの数
+	int frame_ = 0, target_ = 0;  // 最後に advance で着いたフレームと、頼まれたフレーム
 	long long computed_ = 0;
 };
 

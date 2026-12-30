@@ -1,7 +1,9 @@
 #include "sim/solver.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <utility>
+#include <vector>
 
 #include "shaders/advect_heat_cs.h"
 #include "shaders/advect_smoke_cs.h"
@@ -73,8 +75,19 @@ void FluidState::clear(Device& device) const {
 	device.context()->ClearUnorderedAccessViewFloat(smoke.uav.Get(), zero);
 }
 
+std::shared_ptr<Solver> Solver::share(Device& device, const Grid& grid, std::wstring& error) {
+	static std::vector<std::weak_ptr<Solver>> all;	// 使う流体がなくなったら消える
+	std::erase_if(all, [](const auto& s) { return s.expired(); });
+	for (const auto& s : all)
+		if (auto found = s.lock(); found && found->device_ == device.device() && found->grid_ == grid) return found;
+	auto made = std::make_shared<Solver>();
+	if (!made->prepare(device, grid, error)) return nullptr;
+	all.push_back(made);
+	return made;
+}
+
 bool Solver::prepare(Device& device, const Grid& grid, std::wstring& error) {
-	params_.reset();
+	device_ = device.device();
 	for (auto& t : velocity_)
 		if (!create_velocity(device, grid, t, error)) return false;
 	for (auto& t : heat_)
@@ -92,15 +105,10 @@ bool Solver::prepare(Device& device, const Grid& grid, std::wstring& error) {
 		   device.create_compute(g_advect_smoke_cs, sizeof(g_advect_smoke_cs), advect_smoke_, error);
 }
 
-void Solver::set_setup(const SimSetup& setup) {
-	setup_ = setup;
+bool Solver::use(Device& device, const SimSetup& setup, const FrameParams& p, std::wstring& error) {
+	if (used_ && used_->first == setup && used_->second == p) return true;
+	used_.reset();
 	stepping_ = make_stepping(setup);
-	params_.reset();
-}
-
-bool Solver::use(Device& device, const FrameParams& p, std::wstring& error) {
-	if (params_ == p) return true;
-	params_.reset();
 	StepConstants c{};
 	c.cells[0] = grid_.nx;
 	c.cells[1] = grid_.ny;
@@ -110,8 +118,8 @@ bool Solver::use(Device& device, const FrameParams& p, std::wstring& error) {
 	c.origin[1] = static_cast<float>(grid_.top);
 	c.buoyancy = static_cast<float>(p.buoyancy * kBuoyancy);
 	c.heat_keep = 1.0f;
-	c.source[0] = static_cast<float>(setup_.width * 0.5 + p.source.x);
-	c.source[1] = static_cast<float>(setup_.height * 0.5 + p.source.y);
+	c.source[0] = static_cast<float>(setup.width * 0.5 + p.source.x);
+	c.source[1] = static_cast<float>(setup.height * 0.5 + p.source.y);
 	c.source_radius = static_cast<float>(p.source.size * 0.5);
 	c.source_blur = static_cast<float>(p.source.blur);
 	c.source_heat = static_cast<float>(p.source.heat);
@@ -122,7 +130,7 @@ bool Solver::use(Device& device, const FrameParams& p, std::wstring& error) {
 	c.heat_keep = static_cast<float>(keep_ratio(p.cooling, stepping_.frame_time));
 	c.smoke_keep = static_cast<float>(keep_ratio(p.fade, stepping_.frame_time));
 	if (!device.create_constants(&c, sizeof(c), last_constants_, error)) return false;
-	params_ = p;
+	used_.emplace(setup, p);
 	return true;
 }
 

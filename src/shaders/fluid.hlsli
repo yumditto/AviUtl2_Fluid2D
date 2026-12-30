@@ -49,6 +49,13 @@ float velocity_axis(Texture2D<float2> image, uint axis, float2 p) {
 }
 float2 velocity_at(Texture2D<float2> image, float2 p) { return float2(velocity_axis(image, 0, p), velocity_axis(image, 1, p)); }
 
+// 流れてきた空気の流速に掛ける数。計算の範囲の外の空気は止まっているので、外から来たら0（1升目の間で0にする）
+// 縁の値が続くとみなすと、入ってくる風が弱まらず、画面全体の流れがどこまでも速くなる
+float still_outside(float2 p) {
+	const float2 away = abs(p - clamp(p, 0.0, float2(cells)));
+	return saturate(1.0 - max(away.x, away.y));
+}
+
 // 流れに乗って time 秒進んだ位置（マイナスなら戻った位置）。途中の流速を1回見る（2次）
 float2 trace(Texture2D<float2> image, float2 p, float time) {
 	const float k = time / cell;

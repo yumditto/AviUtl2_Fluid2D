@@ -4,6 +4,7 @@
 
 #include "sdk.h"
 #include "sim/device.h"
+#include "sim/pool.h"
 
 namespace f2d {
 
@@ -20,6 +21,7 @@ Host& host();
 struct Gpu {
 	std::mutex mutex;
 	sim::Device device;
+	sim::Pool pool;
 };
 Gpu& gpu();
 
