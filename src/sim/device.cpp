@@ -69,7 +69,7 @@ bool Device::create_compute(const void* code, size_t size, ComPtr<ID3D11ComputeS
 	return SUCCEEDED(hr);
 }
 
-bool Device::create_texture(UINT width, UINT height, DXGI_FORMAT format, Texture& out, std::wstring& error) const {
+bool Device::create_texture(UINT width, UINT height, DXGI_FORMAT format, Texture& out, std::wstring& error, Place place) const {
 	D3D11_TEXTURE2D_DESC d{};
 	d.Width = width;
 	d.Height = height;
@@ -77,12 +77,20 @@ bool Device::create_texture(UINT width, UINT height, DXGI_FORMAT format, Texture
 	d.ArraySize = 1;
 	d.Format = format;
 	d.SampleDesc.Count = 1;
-	d.Usage = D3D11_USAGE_DEFAULT;
-	d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+	if (place == Place::Vram) {
+		d.Usage = D3D11_USAGE_DEFAULT;
+		d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+	} else {
+		d.Usage = D3D11_USAGE_STAGING;
+		d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+	}
 	Texture t;
-	HRESULT hr = device_->CreateTexture2D(&d, nullptr, &t.texture);
-	if (SUCCEEDED(hr)) hr = device_->CreateShaderResourceView(t.texture.Get(), nullptr, &t.srv);
-	if (SUCCEEDED(hr)) hr = device_->CreateUnorderedAccessView(t.texture.Get(), nullptr, &t.uav);
+	HRESULT hr = textures_left_ == 0 ? E_OUTOFMEMORY : device_->CreateTexture2D(&d, nullptr, &t.texture);
+	if (textures_left_ > 0) textures_left_--;
+	if (place == Place::Vram) {
+		if (SUCCEEDED(hr)) hr = device_->CreateShaderResourceView(t.texture.Get(), nullptr, &t.srv);
+		if (SUCCEEDED(hr)) hr = device_->CreateUnorderedAccessView(t.texture.Get(), nullptr, &t.uav);
+	}
 	if (FAILED(hr)) {
 		error = hr_text(L"テクスチャを作れない", hr);
 		return false;

@@ -1,5 +1,7 @@
 // 流れを1フレーム進める（docs/01_構成案.md の2章）
 #pragma once
+#include <optional>
+
 #include "core/grid.h"
 #include "core/params.h"
 #include "core/stepping.h"
@@ -14,7 +16,8 @@ struct FluidState {
 	Device::Texture heat;	   // 16bit×2、nx×ny。熱と燃料
 	Device::Texture smoke;	   // 16bit×4、smoke_x×smoke_y。発生源1〜4の煙の量
 
-	bool create(Device& device, const Grid& grid, std::wstring& error);
+	explicit operator bool() const { return smoke.texture != nullptr; }
+	bool create(Device& device, const Grid& grid, std::wstring& error, Device::Place place = Device::Place::Vram);
 	void clear(Device& device) const;  // 何もない、止まった状態
 	void copy_from(Device& device, const FluidState& other) const;
 	static size_t bytes(const Grid& grid);	// 1フレーム分の大きさ
@@ -23,9 +26,11 @@ struct FluidState {
 class Solver {
 public:
 	bool prepare(Device& device, const Grid& grid, std::wstring& error);
-	// 計算に使う値を決める。変えたときだけ呼ぶ
-	bool set_params(Device& device, const SimParams& params, std::wstring& error);
-	void step_frame(Device& device, FluidState& state);
+	void set_setup(const SimSetup& setup);
+	// これからの計算に使う、フレームの値を決める
+	bool use(Device& device, const FrameParams& params, std::wstring& error);
+	// from の次のフレームの状態を to に作る（from は変えない。from と to は別の物）
+	void step_frame(Device& device, const FluidState& from, const FluidState& to);
 	// 今の状態から次に使う圧力（確認表示用。状態は変えない）
 	const Device::Texture& next_pressure(Device& device, const FluidState& state);
 	// テスト用：次に圧力を解く前の流速と、最後の1回で圧力を引いたあとの流速
@@ -40,8 +45,10 @@ private:
 	void add_forces(Device& device, const FluidState& state);
 	void solve_pressure(Device& device);
 
+	SimSetup setup_;
 	Grid grid_;
 	Stepping stepping_;
+	std::optional<FrameParams> params_;	 // 今の定数を作った値
 	Multigrid multigrid_;
 	Device::Texture velocity_[2], heat_[2], smoke_;	 // 計算の途中
 	ComPtr<ID3D11Buffer> step_constants_, last_constants_;	// 最後の1回だけ、1フレーム分を冷まして消す

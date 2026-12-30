@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
+#include <map>
+#include <memory>
 #include <random>
 #include <string>
 #include <vector>
@@ -64,13 +66,13 @@ Pixels read(Device& device, const Device::Texture& t) {
 }
 
 // 小さい画面の設定（速く終わるように）
-SimParams small_params() {
-	SimParams p;
-	p.width = 320;
-	p.height = 240;
-	p.preroll = 0.0;
-	p.source.y = 80.0;
-	return p;
+Record small_record() {
+	Record r;
+	r.setup.width = 320;
+	r.setup.height = 240;
+	r.setup.preroll = 0.0;
+	r.frames[0].source.y = 80.0;
+	return r;
 }
 
 struct Saved {
@@ -78,6 +80,14 @@ struct Saved {
 	bool operator==(const Saved&) const = default;
 };
 Saved save(Device& device, const Simulation& s) { return { read(device, s.state().velocity).values, read(device, s.state().heat).values, read(device, s.state().smoke).values }; }
+
+// 計算し直したフレームが、どれも前と同じだったか（プラグインが実機で出す数と同じ物）
+bool all_same(Device& device, Simulation& s, long long least) {
+	s.fingerprint().collect(device, true);
+	const auto& r = s.fingerprint().report();
+	if (r.compared < least || r.different) std::fprintf(stderr, "比べた数 %lld、違った数 %lld\n", r.compared, r.different);
+	return r.compared >= least && r.different == 0;
+}
 
 double rms(const std::vector<double>& v) {
 	double sum = 0.0;
@@ -145,7 +155,7 @@ void test_plume(ID3D11Device* d3d) {
 	CHECK(device.attach(d3d, error));
 	const StateScope scope(device);
 	Simulation s;
-	const SimParams params = small_params();
+	const Record params = small_record();
 	CHECK(ok(s.advance(device, params, 40, error), error));  // もっと進めると、わずかな差から自然に左右へ揺れ始める
 	CHECK(s.computed() == 40);
 	const Pixels before = read(device, s.solver().forced(device, s.state())), after = read(device, s.solver().flow());
@@ -163,7 +173,7 @@ void test_plume(ID3D11Device* d3d) {
 		}
 	}
 	const Grid& g = s.solver().grid();
-	const double source_y = g.top + (params.height * 0.5 + params.source.y) / g.cell;
+	const double source_y = g.top + (params.setup.height * 0.5 + params.at(40).source.y) / g.cell;
 	std::printf("熱の真ん中は、発生源より %.0f px 上。左右の差の最大 %.4f\n", (source_y - height / sum) * g.cell, difference);
 	CHECK(sum > 0.0 && height / sum < source_y - 10.0);
 	CHECK(difference < 0.05);
@@ -175,8 +185,8 @@ void test_order(ID3D11Device* d3d) {
 	std::wstring error;
 	CHECK(device.attach(d3d, error));
 	const StateScope scope(device);
-	SimParams params = small_params();
-	params.preroll = 0.1;
+	Record params = small_record();
+	params.setup.preroll = 0.1;
 	constexpr int kFrames = 24;
 	std::vector<Saved> forward;
 	Simulation a;
@@ -192,25 +202,184 @@ void test_order(ID3D11Device* d3d) {
 		CHECK(ok(b.advance(device, params, f, error), error));
 		same = same && save(device, b) == forward[static_cast<size_t>(f)];
 	}
-	CHECK(same);
-	// 控えの間隔をまたいでも同じで、戻ったときに計算し直すのは控えの後ろだけ
-	Simulation c, straight;
-	CHECK(ok(c.advance(device, params, 100, error), error));
-	CHECK(ok(straight.advance(device, params, 95, error), error));
-	long long before = c.computed();
-	CHECK(ok(c.advance(device, params, 95, error), error));	 // 始まる前の6フレームを足して101。控えは90
-	CHECK(c.computed() - before == 11 && save(device, c) == save(device, straight));
-	CHECK(ok(c.advance(device, params, 2, error), error));
-	before = c.computed();
-	CHECK(ok(c.advance(device, params, 95, error), error));	 // 先の控えへ移る
-	CHECK(c.computed() - before == 11 && save(device, c) == save(device, straight));
+	CHECK(same && b.computed() == kFrames + 6);	 // 残っている状態は、計算し直さない
 	// 設定を変えて戻しても同じ
-	SimParams other = params;
-	other.buoyancy = 3.0;
+	Record other = params;
+	other.frames[0].buoyancy = 3.0;
 	CHECK(ok(b.advance(device, other, 24, error), error));
 	CHECK(save(device, b) != forward[24]);
 	CHECK(ok(b.advance(device, params, 24, error), error));
 	CHECK(save(device, b) == forward[24]);
+}
+
+// 発生源が動く、100フレームの設定。30fps なので1フレームを2回に分ける。画面は、たくさん計算できるように小さくする
+Record moving_record() {
+	Record r;
+	r.setup.width = 160;
+	r.setup.height = 120;
+	r.setup.rate = 30;
+	r.setup.preroll = 0.2;
+	r.frames[0].source.y = 40.0;
+	r.frames[0].source.size = 20.0;
+	r.frames.resize(100, r.frames[0]);
+	for (int i = 0; i < 100; i++) r.frames[static_cast<size_t>(i)].source.x = i - 50.0;
+	return r;
+}
+double state_bytes(const Record& r) { return static_cast<double>(FluidState::bytes(make_grid(r.setup.width, r.setup.height, r.setup.cell, r.setup.texel))); }
+
+// 控えの間隔と置き場所の大きさを変えても、同じフレームは1ビットも違わない
+void test_cache(ID3D11Device* d3d) {
+	Device device;
+	std::wstring error;
+	CHECK(device.attach(d3d, error));
+	const StateScope scope(device);
+	const auto record = std::make_shared<const Record>(moving_record());
+	const double size = state_bytes(*record);
+	const int frames[] = { 95, 94, 61, 60, 31, 95, 7, 0, 95 };
+	std::map<int, Saved> right;
+	const struct {
+		CacheLimits limits;
+		size_t most_vram, most_memory;
+	} cases[] = {
+		{ {}, 1000, 1000 },						   // 全部残る
+		{ { 1, size * 4, size * 200 }, 4, 200 },   // 控えを毎フレーム
+		{ { 7, size * 4, size * 200 }, 4, 200 },
+		{ { 30, size * 5.5, size * 200 }, 5, 200 },
+		{ { 300, size * 3, size * 200 }, 3, 200 },
+		{ { 5, size * 8, size * 6 }, 8, 6 },	   // メモリがあふれて、間隔が広がる
+		{ { 5, size * 12, 0.0 }, 12, 0 },		   // メモリを使わない
+		{ { 0, 0.0, 0.0 }, 2, 0 },				   // いちばん少ない
+	};
+	for (const auto& c : cases) {
+		Simulation s;
+		bool same = true;
+		for (const int f : frames) {
+			CHECK(ok(s.advance(device, record, f, c.limits, error), error));
+			const auto [i, added] = right.try_emplace(f, save(device, s));
+			if (!added) same = same && save(device, s) == i->second;
+			CHECK(s.usage().vram_count <= c.most_vram && s.usage().memory_count <= c.most_memory);
+		}
+		std::printf("控え：間隔 %3d、VRAM %2d、メモリ %3d → 計算した数 %lld\n", c.limits.interval, static_cast<int>(s.usage().vram_count), static_cast<int>(s.usage().memory_count), s.computed());
+		CHECK(same);
+		CHECK(all_same(device, s, s.computed() - 101));	 // 始まる前の6 ＋ 95
+	}
+}
+
+// 途中のフレームから設定を変えたら、それより前は計算し直さない
+void test_change(ID3D11Device* d3d) {
+	Device device;
+	std::wstring error;
+	CHECK(device.attach(d3d, error));
+	const StateScope scope(device);
+	const Record moving = moving_record();
+	const auto record = std::make_shared<const Record>(moving);
+	const double size = state_bytes(moving);
+	const CacheLimits tight{ 10, size * 6, size * 100 };
+	Simulation s;
+	CHECK(ok(s.advance(device, record, 95, tight, error), error));
+	const Saved original = save(device, s);
+	Record later = moving;
+	for (int i = 63; i < 100; i++) later.frames[static_cast<size_t>(i)].source.heat = 4.0;
+	const auto changed = std::make_shared<const Record>(later);
+	long long before = s.computed();
+	CHECK(ok(s.advance(device, changed, 62, tight, error), error));
+	CHECK(s.computed() - before == 2 && save(device, s) == [&] {
+		Simulation straight;
+		CHECK(ok(straight.advance(device, record, 62, {}, error), error));
+		return save(device, straight);
+	}());
+	before = s.computed();
+	CHECK(ok(s.advance(device, changed, 95, tight, error), error));
+	CHECK(s.computed() - before == 33 && save(device, s) != original);
+	Simulation fresh;
+	CHECK(ok(fresh.advance(device, changed, 95, {}, error), error));
+	CHECK(save(device, s) == save(device, fresh));
+	CHECK(all_same(device, s, 0));
+
+	// 消すと始めから計算し直し、前と同じ結果になる
+	before = s.computed();
+	s.clear();
+	CHECK(s.usage().vram_count == 0 && s.usage().memory_count == 0);
+	CHECK(ok(s.advance(device, changed, 95, tight, error), error));
+	CHECK(s.computed() - before == 101 && all_same(device, s, 101));
+
+	// 圧力の表示も、描く順番で変わらない
+	Look look;
+	const auto image = create_image(d3d, 160, 120, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
+	Pixels first, again;
+	CHECK(ok(fresh.advance(device, changed, 40, {}, error), error));
+	CHECK(look.draw(device, fresh.solver(), fresh.state(), View::Pressure, LookParams{}, image.Get(), error) && read_texture(device, image.Get(), first, error));
+	CHECK(ok(fresh.advance(device, changed, 90, {}, error), error) && ok(fresh.advance(device, changed, 40, {}, error), error));
+	CHECK(look.draw(device, fresh.solver(), fresh.state(), View::Pressure, LookParams{}, image.Get(), error) && read_texture(device, image.Get(), again, error));
+	CHECK(first.values == again.values);
+}
+
+// 違う結果になったら、気づけるか
+void test_fingerprint(ID3D11Device* d3d) {
+	Device device;
+	std::wstring error;
+	CHECK(device.attach(d3d, error));
+	const StateScope scope(device);
+	Simulation s;
+	Fingerprint f;
+	const auto add = [&](int frame, int from) {
+		CHECK(ok(s.advance(device, small_record(), from, error), error));
+		f.add(device, frame, s.state());
+	};
+	add(1, 20);
+	add(2, 21);
+	add(1, 20);
+	f.collect(device, true);
+	CHECK(f.report().compared == 1 && f.report().different == 0);
+	add(1, 20);
+	add(2, 20);	 // 前と違う状態
+	f.collect(device, true);
+	CHECK(f.report().compared == 3 && f.report().different == 1 && f.report().first == 2);
+	// 煙の1画素が、いちばん小さい刻みだけ違っても気づく
+	FluidState copy;
+	CHECK(ok(copy.create(device, s.solver().grid(), error), error));
+	copy.copy_from(device, s.state());
+	const uint16_t tiny[4] = { 1, 0, 0, 0 };
+	const D3D11_BOX box{ 3, 5, 0, 4, 6, 1 };
+	CHECK(read(device, copy.smoke).at(3, 5) == 0.0f);
+	device.context()->UpdateSubresource(copy.smoke.texture.Get(), 0, &box, tiny, 8, 0);
+	f.add(device, 1, copy);
+	f.collect(device, true);
+	CHECK(f.report().compared == 4 && f.report().different == 2);
+	// 設定が変わったら、前の結果とは比べない
+	f.drop_from(1);
+	add(1, 5);
+	f.collect(device, true);
+	CHECK(f.report().compared == 4);
+}
+
+// テクスチャを作れなくなっても、残す数を減らして続ける
+void test_shortage(ID3D11Device* d3d) {
+	Device device;
+	std::wstring error;
+	CHECK(device.attach(d3d, error));
+	const StateScope scope(device);
+	const Record params = small_record();
+	Simulation right;
+	CHECK(ok(right.advance(device, params, 50, error), error));
+	const Saved expected = save(device, right);
+	Simulation s;
+	CHECK(ok(s.advance(device, params, 0, error), error));
+	const auto run = [&](int textures) {
+		device.limit_textures(textures);
+		s.clear();
+		const bool done = s.advance(device, params, 50, error);
+		device.limit_textures(-1);
+		return done;
+	};
+	for (const int textures : { 6, 8, 20 }) {  // 1つの状態に3枚
+		CHECK(ok(run(textures), error));
+		CHECK(save(device, s) == expected && static_cast<int>(s.usage().vram_count + s.usage().memory_count) <= textures / 3);
+	}
+	// 2つも置けなければ、理由を返す。余裕ができたら元どおり
+	CHECK(!run(4) && !error.empty());
+	CHECK(ok(s.advance(device, params, 50, error), error));
+	CHECK(save(device, s) == expected);
 }
 
 // 極端な設定でも、値が壊れず上限の中に収まる
@@ -219,22 +388,23 @@ void test_extreme(ID3D11Device* d3d) {
 	std::wstring error;
 	CHECK(device.attach(d3d, error));
 	const StateScope scope(device);
-	SimParams strong = small_params();
-	strong.cell = 4.0;
-	strong.rate = 10;
-	strong.substeps = 1;
-	strong.buoyancy = 10.0;
-	strong.cooling = 0.0;
-	strong.source.heat = strong.source.smoke = 10.0;
-	strong.fade = 0.0;
-	strong.source.size = 200.0;
-	SimParams down = strong;
-	down.buoyancy = -10.0;
-	down.source.y = -80.0;
-	down.source.blur = 0.0;
-	down.source.size = 1.0;
-	SimParams outside = strong;
-	outside.source.y = -5000.0;
+	Record strong = small_record();
+	strong.setup.cell = 4.0;
+	strong.setup.rate = 10;
+	strong.setup.substeps = 1;
+	auto& p = strong.frames[0];
+	p.buoyancy = 10.0;
+	p.cooling = 0.0;
+	p.source.heat = p.source.smoke = 10.0;
+	p.fade = 0.0;
+	p.source.size = 200.0;
+	Record down = strong;
+	down.frames[0].buoyancy = -10.0;
+	down.frames[0].source.y = -80.0;
+	down.frames[0].source.blur = 0.0;
+	down.frames[0].source.size = 1.0;
+	Record outside = strong;
+	outside.frames[0].source.y = -5000.0;
 	for (const auto& params : { strong, down, outside }) {
 		Simulation s;
 		CHECK(ok(s.advance(device, params, 600, error), error));
@@ -255,7 +425,7 @@ void test_smoke(ID3D11Device* d3d) {
 	std::wstring error;
 	CHECK(device.attach(d3d, error));
 	const StateScope scope(device);
-	const auto total = [&](const SimParams& params) {
+	const auto total = [&](const Record& params) {
 		Simulation s;
 		CHECK(ok(s.advance(device, params, 60, error), error));
 		const Pixels p = read(device, s.state().smoke);
@@ -263,20 +433,20 @@ void test_smoke(ID3D11Device* d3d) {
 		for (UINT y = 0; y < p.height; y++)
 			for (UINT x = 0; x < p.width; x++) sum += p.at(x, y, 0);
 		CHECK(std::all_of(p.values.begin(), p.values.end(), [i = 0](float v) mutable { return i++ % 4 == 0 || v == 0.0f; }));  // 発生源1だけ
-		return sum * params.texel * params.texel;  // px² あたり
+		return sum * params.setup.texel * params.setup.texel;  // px² あたり
 	};
-	SimParams params = small_params();
+	Record params = small_record();
 	const double normal = total(params);
-	params.fade = 0.0;
+	params.frames[0].fade = 0.0;
 	const double forever = total(params);
-	params.fade = 0.5;
+	params.frames[0].fade = 0.5;
 	const double quick = total(params);
 	std::printf("60フレーム後の煙の量：消える時間 0.5秒 %.0f、4秒 %.0f、消えない %.0f\n", quick, normal, forever);
 	CHECK(quick < normal * 0.8 && normal < forever * 0.95);
 	// 煙の画像の大きさを変えても、量はほぼ同じ
 	for (const double texel : { 0.5, 2.0 }) {
-		params = small_params();
-		params.texel = texel;
+		params = small_record();
+		params.setup.texel = texel;
 		CHECK(std::abs(total(params) / normal - 1.0) < 0.1);
 	}
 }
@@ -288,8 +458,8 @@ void test_look(ID3D11Device* d3d) {
 	CHECK(device.attach(d3d, error));
 	ComPtr<ID3D11DeviceContext> context;
 	d3d->GetImmediateContext(&context);
-	const SimParams params = small_params();
-	const UINT w = static_cast<UINT>(params.width), h = static_cast<UINT>(params.height);
+	const Record params = small_record();
+	const UINT w = static_cast<UINT>(params.setup.width), h = static_cast<UINT>(params.setup.height);
 	const auto writable = create_image(d3d, w, h, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET | D3D11_BIND_UNORDERED_ACCESS);
 	const auto plain = create_image(d3d, w, h, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
 	ComPtr<ID3D11RenderTargetView> rtv;
@@ -351,7 +521,7 @@ void test_device(ID3D11Device* d3d) {
 	Simulation s;
 	std::wstring error;
 	CHECK(!device.attach(nullptr, error) && !error.empty());
-	const SimParams params = small_params();
+	const Record params = small_record();
 	Saved first, second;
 	CHECK(device.attach(d3d, error));
 	const int generation = device.generation();
@@ -380,6 +550,7 @@ int main(int argc, char** argv) {
 		const char* name;
 		void (*run)(ID3D11Device*);
 	} tests[] = { { "pressure", test_pressure }, { "plume", test_plume }, { "order", test_order },
+				  { "cache", test_cache },		 { "change", test_change },		{ "fingerprint", test_fingerprint }, { "shortage", test_shortage },
 				  { "extreme", test_extreme },	 { "smoke", test_smoke }, { "look", test_look },   { "device", test_device } };
 	for (const auto& t : tests)
 		if (argc < 2 || std::any_of(argv + 1, argv + argc, [&](const char* a) { return std::strcmp(a, t.name) == 0; })) t.run(device.Get());

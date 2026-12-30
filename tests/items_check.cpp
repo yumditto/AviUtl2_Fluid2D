@@ -6,7 +6,13 @@
 #include <string>
 #include <vector>
 
+#include "effects.h"
 #include "items.h"
+
+// ここでは効果を動かさないので、ボタンから呼ぶ物だけ置く
+namespace f2d {
+bool clear_fluid(int64_t) { return false; }
+} // namespace f2d
 
 namespace {
 

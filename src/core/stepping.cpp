@@ -9,7 +9,7 @@ namespace {
 constexpr double kLongestStep = 1.0 / 60.0;	 // 自動のときの、1回の時間の上限（秒）
 } // namespace
 
-Stepping make_stepping(const SimParams& p) {
+Stepping make_stepping(const SimSetup& p) {
 	Stepping s;
 	s.frame_time = static_cast<double>(std::max(p.scale, 1)) / std::max(p.rate, 1);
 	// 59.94fps や 29.97fps を、60fps や 30fps と同じ数に分けるため、わずかな超えは見逃す
