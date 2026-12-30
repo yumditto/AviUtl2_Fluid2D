@@ -194,6 +194,7 @@ int g_brightness = 255;	 // 「謎の入力」の色。設定に出ない変化
 bool g_wrong_remake = false;  // exec_effect が、本物と違う絵を作る
 double g_video_offset = 0.0;  // 本物の動画の、コマの丸め方（切り捨てる前に足す、コマの数）
 float g_video_shade = 0.0f;	  // 本物の動画と、キャッシュから読んだ動画の、色の丸めの違い
+float g_shape_shade = 0.0f;	  // 本物の図形と、exec_effect で作った図形の、色の丸めの違い
 constexpr int kVideoRate = 30, kVideoFrames = 90;
 
 FakeObject* fake(OBJECT_HANDLE object) {
@@ -237,9 +238,9 @@ std::string fake_alias(const FakeObject& o) {
 float video_color(double t) { return static_cast<float>(std::floor(t * kVideoRate) + 1.0) / (kVideoFrames + 1); }
 
 // 入力の絵。item は、項目の値を返す
-ComPtr<ID3D11Texture2D> input_image(const std::string& name, const std::function<double(const char*)>& value) {
+ComPtr<ID3D11Texture2D> input_image(const std::string& name, const std::function<double(const char*)>& value, float shade = 0.0f) {
 	const int size = std::max(static_cast<int>(value("サイズ")), 1);
-	const float bright = name == "謎の入力" ? static_cast<float>(g_brightness) / 255.0f : 1.0f;
+	const float bright = (name == "謎の入力" ? static_cast<float>(g_brightness) / 255.0f : 1.0f) - shade;
 	return create_image(size, size, { { bright, 0.0f, 0.0f, bright } });
 }
 
@@ -255,7 +256,7 @@ ComPtr<ID3D11Texture2D> real_image(const FakeObject& o, int frame) {
 		for (const auto& [k, v] : input.items)
 			if (k == key) return std::atof(v.c_str());
 		return 0.0;
-	});
+	}, g_shape_shade);
 }
 
 void setup_layers() {
@@ -862,6 +863,53 @@ void test_remade(void* fluid) {
 	use_layer(false);
 }
 
+// 変わらない絵を写し直すと、本物と作り直した絵の、色の丸めの違いが混ざる。写し直しても、同じフレームの結果は変わらない
+void test_copied(void* fluid) {
+	const auto track = [](const std::wstring& name) { return item<FILTER_ITEM_TRACK>(0, name.c_str()); };
+	use_layer(false);
+	item<FILTER_ITEM_SELECT>(0, L"障害物::数")->value = 1;
+	item<FILTER_ITEM_SELECT>(0, L"障害物1::種類")->value = 0;
+	track(L"障害物1::レイヤー")->value = kLayer + 1;
+	const double before_preroll = std::exchange(track(L"始まる前")->value, 0.1);  // 速く終わるように
+	g_shape_shade = 0.003f;
+	constexpr int kFirst = kStart + 10;
+	const auto grows = [](int end) {
+		return FakeObject{ 31, kLayer, kFirst, end, { kShape, kOutput }, [=](int frame) {
+			OBJECT_IMAGE_PARAM p = place(0.0f, 0.0f);
+			p.sx = p.sy = 1.0f + static_cast<float>(frame - kFirst) / static_cast<float>(end - kFirst);
+			return p;
+		}, true };
+	};
+
+	// 物の終わりを変える。始まりのフレームは、変わっていない（v0.3.3 の実機の「違った数 1」と同じ出方）
+	g_objects = { grows(kStart + 24) };
+	finish(kStart + 20, fluid);	 // 本物を写す
+	g_objects = { grows(kStart + 40) };
+	g_clear_cache(&g_edit);
+	g_executed = 0;
+	finish(kStart + 50, fluid);	 // 今は出ていない
+	clear_cache();
+	check(g_executed == 0, "終わりを変えても、写した絵を使い続ける");
+
+	// 絵が上限を超えて捨てられてから、また要るとき
+	auto* const memory = track(L"品質::メモリの上限");
+	const double usual = std::exchange(memory->value, 0.0);
+	FakeEffect changing = kShape;
+	changing.moves["サイズ"] = { { kStart + 41, 10.0 }, { kStart + 60, 48.0 } };
+	g_objects.push_back({ 32, kLayer, kStart + 41, kStart + 60, { changing, kOutput }, [](int) { return place(0.0f, 0.0f); } });
+	finish(kStart + 60, fluid);
+	for (const int frame : { kStart + 20, kStart + 60, kStart + 20 }) {
+		g_clear_cache(&g_edit);
+		finish(frame, fluid);
+	}
+	clear_cache();
+	memory->value = usual;
+	track(L"始まる前")->value = before_preroll;
+	g_shape_shade = 0.0f;
+	item<FILTER_ITEM_SELECT>(0, L"障害物::数")->value = 0;
+	g_objects.clear();
+}
+
 // グループ制御で動く物を、発生源にする
 void test_groups(void* fluid) {
 	constexpr int kFrame = kStart + 14;
@@ -1209,6 +1257,7 @@ bool run(const wchar_t* path, const std::wstring& name) {
 	test(L"layers", test_layers, EDIT_HANDLE::EDIT_STATE_EDIT);
 	test(L"obstacles", test_obstacles, EDIT_HANDLE::EDIT_STATE_EDIT);
 	test(L"remade", test_remade, EDIT_HANDLE::EDIT_STATE_EDIT);
+	test(L"copied", test_copied, EDIT_HANDLE::EDIT_STATE_EDIT);
 	test(L"groups", test_groups, EDIT_HANDLE::EDIT_STATE_EDIT);
 	test(L"past", test_past, EDIT_HANDLE::EDIT_STATE_EDIT);
 	test(L"times", test_times, EDIT_HANDLE::EDIT_STATE_EDIT);

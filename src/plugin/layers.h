@@ -51,6 +51,7 @@ private:
 		OBJECT_HANDLE handle = nullptr;	 // 今回の描画の間だけ使える
 		std::string content, placing;	 // 絵の中身に効く設定と、それも入れた全部の設定
 		uint64_t key = 0;				 // content から決まる番号
+		uint64_t copy = 0;				 // Still：何回目に写した絵か（next_copy）
 		Alias alias;
 		PastPlan plan;
 		int checks = 0, checked = -1;	// 作り直した絵が本物と同じだった回数と、最後に確かめたフレーム
@@ -60,7 +61,7 @@ private:
 		int first = 0;			// poses と values の最初のフレーム
 		std::vector<Pose> poses;
 		std::vector<uint64_t> values;	// Remake：そのフレームの設定の値から決まる番号
-		std::map<int, int> recorded;	// Record：絵を残したフレーム → 何回目の絵か
+		std::map<int, uint64_t> recorded;	// Record：絵を残したフレーム → 何回目に写した絵か（next_copy）
 		std::set<uint64_t> owned;		// 残した絵の番号（Remake の物は、いつでも作れるので入れない）
 		int replaced = 0;				// 残した絵が、あとで違う絵になった数
 
@@ -89,6 +90,8 @@ private:
 	bool next_shift(int number, Body& body);
 	bool make(FILTER_PROC_VIDEO& video, Body& body, int frame, const Use& use);
 	bool keep(Body& body, int frame, const Use& use, ID3D11Texture2D* image);
+	bool lost(const Body& body, int frame, const Use& use) const;
+	void renew(Body& body, int frame);
 	void drop_pictures(Body& body);
 	void use_record(int number, Body& body, const std::string& why);
 	ID3D11Texture2D* remake(FILTER_PROC_VIDEO& video, const Body& body, int frame);

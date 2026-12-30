@@ -1,6 +1,7 @@
 #include "layers.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -39,6 +40,12 @@ uint64_t mix(uint64_t h, uint64_t v) {
 	return h ? h : 1;
 }
 
+// 写した絵ごとの番号。同じ物でも、本物を写すか作り直すかで色の丸めが少し違うので、写し直したら別の絵とみなす
+uint64_t next_copy() {
+	static std::atomic<uint64_t> last = 0;
+	return ++last;
+}
+
 // エフェクトの種類。設定の文字列と、並び順が合わなければ空
 std::vector<EffectKind> read_kinds(EDIT_SECTION& edit, OBJECT_HANDLE object, const Alias& alias) {
 	std::vector<EffectKind> kinds;
@@ -70,11 +77,11 @@ uint64_t Layers::Body::picture(int frame, const Use& use) const {
 	uint64_t base = mix(key, static_cast<uint64_t>(use.channel) + 1);
 	if (plan.how != PastPlan::How::Record) base = mix(base, static_cast<uint64_t>(shrink(frame, use)));
 	switch (plan.how) {
-	case PastPlan::How::Still: return base;
+	case PastPlan::How::Still: return mix(base, copy);
 	case PastPlan::How::Remake: return mix(mix(base, static_cast<uint64_t>(shift) + 1), values[static_cast<size_t>(std::clamp(frame - first, 0, static_cast<int>(values.size()) - 1))]);
 	default: {
 		const auto r = recorded.find(frame);
-		return r == recorded.end() ? 0 : mix(mix(base, static_cast<uint64_t>(frame) + 7), static_cast<uint64_t>(r->second) + 1);
+		return r == recorded.end() ? 0 : mix(mix(base, static_cast<uint64_t>(frame) + 7), r->second);
 	}
 	}
 }
@@ -184,6 +191,7 @@ void Layers::read_settings(FILTER_PROC_VIDEO& video, int number, Body& body) {
 		body.alias = std::move(alias);
 		body.plan = std::move(plan);
 		body.values.clear();
+		body.copy = next_copy();
 		body.replaced = 0;
 		body.shift = body.checks = 0;
 		body.checked = -1;
@@ -221,14 +229,18 @@ void Layers::read_bodies(FILTER_PROC_VIDEO& video, int number, Layer& layer, boo
 		frame = end + 1;
 	}
 	const auto same_place = [](const Body& a, const Body& b) { return a.id == b.id && a.start == b.start && a.end == b.end; };
+	// 終わりだけが変わっても、変わらない絵なら使い続ける
+	const auto goes_on = [&](const Body& o, const Body& b) { return same_place(o, b) || (o.id == b.id && o.start == b.start && o.plan.how == PastPlan::How::Still); };
 	for (Body& o : layer.bodies)
-		if (std::none_of(found.begin(), found.end(), [&](const Body& b) { return same_place(o, b); })) drop_pictures(o);
+		if (std::none_of(found.begin(), found.end(), [&](const Body& b) { return goes_on(o, b); })) drop_pictures(o);
 	if (!std::equal(found.begin(), found.end(), layer.bodies.begin(), layer.bodies.end(), same_place)) revision_++;
 	for (Body& b : found) {
-		const auto before = std::find_if(layer.bodies.begin(), layer.bodies.end(), [&](const Body& o) { return same_place(o, b); });
+		const auto before = std::find_if(layer.bodies.begin(), layer.bodies.end(), [&](const Body& o) { return goes_on(o, b); });
 		const OBJECT_HANDLE handle = b.handle;
+		const int end = b.end;
 		if (before != layer.bodies.end()) b = std::move(*before);
 		b.handle = handle;
+		if (std::exchange(b.end, end) != end) b.placing.clear();  // 設定と位置を見直す
 		const bool joins = edit.get_object_flag(handle, OBJECT_FLAG_TYPE::ENABLE_GROUP);
 		if (std::exchange(b.joins, joins) != joins) b.grouped = 0;
 	}
@@ -330,6 +342,23 @@ bool Layers::keep(Body& body, int frame, const Use& use, ID3D11Texture2D* image)
 	return true;
 }
 
+// 一度残した絵が、上限を超えて捨てられたか。gpu().mutex を持って呼ぶ
+bool Layers::lost(const Body& body, int frame, const Use& use) const {
+	const uint64_t id = body.picture(frame, use);
+	return body.owned.count(id) && !pictures.has(id);
+}
+
+// 捨てられた絵を写し直すために、番号を変える（同じ番号のままだと、前の絵で計算した結果と混ざる）
+void Layers::renew(Body& body, int frame) {
+	if (body.plan.how == PastPlan::How::Record) {
+		body.recorded.erase(frame);
+	} else {
+		drop_pictures(body);
+		body.copy = next_copy();
+	}
+	revision_++;
+}
+
 // frame の絵を作り直して残す
 bool Layers::make(FILTER_PROC_VIDEO& video, Body& body, int frame, const Use& use) {
 	ID3D11Texture2D* const image = remake(video, body, frame);
@@ -386,6 +415,12 @@ void Layers::take_now(FILTER_PROC_VIDEO& video, int number, Layer& layer) {
 	constexpr int kChecks = 4;	// 同じコマが続くと丸め方の違いが出ないので、何フレームかで確かめる
 	if (body->plan.how == PastPlan::How::Remake && body->checks < kChecks && body->checked != now_.frame) verify(video, number, *body, real, *std::find_if(uses_.begin(), uses_.end(), [&](const Use& u) { return u.layer == number; }));
 
+	const auto gone = [&] {
+		const std::lock_guard lock(gpu().mutex);
+		return std::any_of(uses_.begin(), uses_.end(), [&](const Use& use) { return use.layer == number && lost(*body, now_.frame, use); });
+	};
+	if (gone()) renew(*body, now_.frame);
+
 	for (const Use& use : uses_) {
 		if (use.layer != number) continue;
 		const auto kept = [&] {
@@ -395,7 +430,7 @@ void Layers::take_now(FILTER_PROC_VIDEO& video, int number, Layer& layer) {
 		// 作り直した絵と本物は、色の丸めが少し違うことがある。混ぜると、同じフレームの結果が変わる（v0.3.1 の実機）。作り直せる物では、本物は見比べるだけにする
 		if (body->plan.how == PastPlan::How::Remake && !kept() && !make(video, *body, now_.frame, use)) use_record(number, *body, "過去の絵を作り直せない");
 		const bool record = body->plan.how == PastPlan::How::Record;
-		if (record && body->recorded.try_emplace(now_.frame, body->replaced).second) revision_++;
+		if (record && body->recorded.try_emplace(now_.frame, next_copy()).second) revision_++;
 
 		const std::lock_guard lock(gpu().mutex);
 		const sim::StateScope scope(gpu().device);
@@ -515,8 +550,8 @@ bool Layers::prepare(FILTER_PROC_VIDEO& video, const Record& record, int from, i
 			auto& bodies = layers_[u.layer].bodies;
 			const auto body = std::find_if(bodies.begin(), bodies.end(), [&](const Body& b) { return b.covers(frame); });
 			if (body == bodies.end()) return false;
-			if (body->plan.how == PastPlan::How::Record) {	// 捨てた絵は、もう作れない
-				if (body->recorded.erase(frame)) revision_++;
+			if (body->plan.how == PastPlan::How::Record || body->owned.count(picture)) {  // 記録した絵は、捨てたらもう作れない
+				renew(*body, frame);
 				return true;
 			}
 			if (make(video, *body, frame, u)) continue;
