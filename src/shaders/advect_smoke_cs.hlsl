@@ -40,7 +40,7 @@ void csmain(uint3 id : SV_DispatchThreadID) {
 	result.GetDimensions(count.x, count.y);
 	if (any(id.xy >= count)) return;
 	const float2 p = (float2(id.xy) + 0.5) * texel / cell;
-	const float2 from = trace(velocity, p, -dt), carried = (p - from) * cell;
+	const float2 from = trace(velocity, p, -dt), carried = way_to(from, p) * cell;
 	float4 v = smoke_at(from * cell / texel, int2(count)) * smoke_keep;
 	for (uint k = 0; k < 4; k++) v = max(v, (k == uint4(0, 1, 2, 3) ? sources[k].smoke : 0.0) * mask_at(k, p, texel.x, carried));  // k 番目の数だけ
 	result[id.xy] = clamp(finite(v), 0.0, kMaxAmount);

@@ -951,6 +951,20 @@ void test_borders(ID3D11Device* d3d) {
 	std::printf("つながる画面で半分ずらしたときの差 %.4f\n", most);
 	CHECK(most < 0.01);
 
+	// つながる端をまたいで流れても、発生源から離れた所には煙が出ない
+	Record middle = small_record();
+	middle.setup.borders = kLoops;
+	middle.setup.preroll = 0.0;
+	middle.frames[0].sources[0].y = 0.0f;
+	middle.frames[0].sources[0].speed = 600.0f;
+	Simulation still_far;
+	CHECK(ok(still_far.advance(device, middle, 5, error), error));
+	const Pixels early = read(device, still_far.state().smoke);
+	float leaked = 0.0f;
+	for (UINT x = 0; x < early.width; x++) leaked = std::max({ leaked, early.at(x, 0), early.at(x, early.height - 1) });
+	for (UINT y = 0; y < early.height; y++) leaked = std::max({ leaked, early.at(0, y), early.at(early.width - 1, y) });
+	CHECK(leaked == 0.0f);
+
 	// 画面の辺の発生源は、その辺からだけ出る（つながる端でも）
 	for (const Borders& borders : { Borders{}, kWalls, kLoops }) {
 		for (const Edge edge : { Edge::Bottom, Edge::Top, Edge::Left, Edge::Right }) {

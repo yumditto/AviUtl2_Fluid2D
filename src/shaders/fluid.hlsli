@@ -49,6 +49,11 @@ float2 inside(float2 p) {
 	p = low == kWall ? max(p, 0.0) : p;
 	return high == kWall ? min(p, count) : p;
 }
+// a から b への、近い方の道のり。つながる端では、端をまたぐ方が近いことがある
+float2 way_to(float2 a, float2 b) {
+	const float2 count = float2(cells), d = b - a;
+	return low == kLoop ? d - count * round(d / count) : d;
+}
 // 辺の番号。つながる端では、いちばん右（下）の辺は、いちばん左（上）と同じ物
 int2 face(int2 c) { return low == kLoop && c == cells ? 0 : c; }
 // 壁の上の辺を、横切る流速は0
