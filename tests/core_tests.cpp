@@ -191,15 +191,15 @@ void test_motion() {
 	// 分け方が自動なら、速く動くフレームだけ細かくする
 	setup.substeps = 0;
 	FrameParams fast;
-	CHECK(make_stepping(setup, fast).substeps == 2);
-	fast.sources[0].dx = 20.0f;
-	CHECK(make_stepping(setup, fast).substeps == 2);
+	CHECK(make_stepping(setup, fast).substeps == 4);
+	fast.sources[0].dx = 50.0f;
+	CHECK(make_stepping(setup, fast).substeps == 4);
 	fast.sources[0].dx = -60.0f;
 	CHECK(make_stepping(setup, fast).substeps == 5 && std::abs(make_stepping(setup, fast).dt - 1.0 / 150.0) < 1e-12);
 	fast.sources[0].dx = 1e9f;
 	CHECK(make_stepping(setup, fast).substeps == 8);
 	fast.sources[0].kind = SourceKind::Edge;
-	CHECK(make_stepping(setup, fast).substeps == 2);
+	CHECK(make_stepping(setup, fast).substeps == 4);
 	setup.substeps = 1;
 	fast.sources[0].kind = SourceKind::Point;
 	CHECK(make_stepping(setup, fast).substeps == 1);
@@ -220,8 +220,8 @@ void test_stepping() {
 		p.scale = scale;
 		return make_stepping(p).substeps;
 	};
-	CHECK(substeps(60, 1) == 1 && substeps(60000, 1001) == 1 && substeps(120, 1) == 1);
-	CHECK(substeps(30, 1) == 2 && substeps(30000, 1001) == 2 && substeps(24, 1) == 3 && substeps(10, 1) == 6);
+	CHECK(substeps(60, 1) == 2 && substeps(60000, 1001) == 2 && substeps(120, 1) == 1 && substeps(120000, 1001) == 1);
+	CHECK(substeps(30, 1) == 4 && substeps(30000, 1001) == 4 && substeps(24, 1) == 5 && substeps(24000, 1001) == 5 && substeps(10, 1) == 12);
 	SimSetup p;
 	p.rate = 30;
 	p.substeps = 4;

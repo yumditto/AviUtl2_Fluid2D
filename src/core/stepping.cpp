@@ -8,8 +8,8 @@ namespace f2d {
 
 namespace {
 
-constexpr double kLongestStep = 1.0 / 60.0;	 // 自動のときの、1回の時間の上限（秒）
-constexpr int kMostExtra = 4;				 // 発生源が速く動くとき、多くても何倍に分けるか
+constexpr double kLongestStep = 1.0 / 120.0;  // 自動のときの、1回の時間の上限（秒）。1/60 では、速い流れの煙の縁に細かいギザギザが出た
+constexpr int kMostExtra = 2;				  // 発生源が速く動くとき、多くても何倍に分けるか
 
 // 発生源の動きがなめらかな流れになるには、このフレームを何回に分ければよいか
 // 1回に自分の太さの3分の1より大きく動くと、流れが1回ごとの塊になって、煙の縁がくしの歯のようになる
@@ -34,7 +34,7 @@ Stepping make_stepping(const SimSetup& p) {
 	Stepping s;
 	s.frame_time = static_cast<double>(std::max(p.scale, 1)) / std::max(p.rate, 1);
 	// 59.94fps や 29.97fps を、60fps や 30fps と同じ数に分けるため、わずかな超えは見逃す
-	s.substeps = p.substeps > 0 ? p.substeps : std::max(static_cast<int>(std::ceil(s.frame_time / kLongestStep - 0.01)), 1);
+	s.substeps = p.substeps > 0 ? p.substeps : std::max(static_cast<int>(std::ceil(s.frame_time / kLongestStep - 0.02)), 1);
 	s.dt = s.frame_time / s.substeps;
 	s.preroll = static_cast<int>(std::lround(std::max(p.preroll, 0.0) / s.frame_time));
 	return s;

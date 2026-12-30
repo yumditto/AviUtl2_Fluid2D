@@ -584,7 +584,7 @@ bool run(const wchar_t* path) {
 	g_state = EDIT_HANDLE::EDIT_STATE_EDIT;
 	test_wait(fluid);
 	// 時間の結果は、遅れて届いたり、測れなかったりするので、出るまで計算し直す
-	const auto timed = [] { return logged({ "計算の時間", "320x180", "分割 1" }); };
+	const auto timed = [] { return logged({ "計算の時間", "320x180", "分割 2" }); };
 	for (int i = 0; i < 40 && !timed(); i++) {
 		clear_cache();
 		for (int frame = kStart; frame <= kStart + 60; frame += 5) draw(0, frame, fluid);
