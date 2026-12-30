@@ -2,11 +2,13 @@
 #pragma once
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
 #include "core/past.h"
 #include "core/record.h"
+#include "groups.h"
 #include "sdk.h"
 #include "sim/pictures.h"
 
@@ -44,7 +46,7 @@ private:
 	// レイヤーの上の1つの物。フレームは、「流体」の始まりを0とした番号
 	struct Body {
 		int64_t id = 0;
-		int start = 0, end = 0;
+		int layer = 0, start = 0, end = 0;
 		OBJECT_HANDLE handle = nullptr;	 // 今回の描画の間だけ使える
 		std::string content, placing;	 // 絵の中身に効く設定と、それも入れた全部の設定
 		uint64_t key = 0;				 // content から決まる番号
@@ -52,10 +54,13 @@ private:
 		PastPlan plan;
 		int checks = 0, checked = -1;	// 作り直した絵が本物と同じだった回数と、最後に確かめたフレーム
 		int shift = 0;					// 動画の時刻の、丸めのずらし方（kShifts の番号）
+		bool joins = true;		// グループ制御の対象になるか
+		int grouped = 0;		// poses を読んだときの、グループ制御の番号（Groups::version）
 		int first = 0;			// poses と values の最初のフレーム
 		std::vector<Pose> poses;
 		std::vector<uint64_t> values;	// Remake：そのフレームの設定の値から決まる番号
 		std::map<int, int> recorded;	// Record：絵を残したフレーム → 何回目の絵か
+		std::set<uint64_t> owned;		// 残した絵の番号（Remake の物は、いつでも作れるので入れない）
 		int replaced = 0;				// 残した絵が、あとで違う絵になった数
 
 		bool covers(int frame) const { return frame >= start && frame <= end; }
@@ -81,7 +86,9 @@ private:
 	void take_now(FILTER_PROC_VIDEO& video, int number, Layer& layer);
 	void verify(FILTER_PROC_VIDEO& video, int number, Body& body, ID3D11Texture2D* real, const Use& use);
 	bool next_shift(int number, Body& body);
-	void drop_recorded(Body& body);
+	bool make(FILTER_PROC_VIDEO& video, Body& body, int frame, const Use& use);
+	bool keep(Body& body, int frame, const Use& use, ID3D11Texture2D* image);
+	void drop_pictures(Body& body);
 	void use_record(int number, Body& body, const std::string& why);
 	ID3D11Texture2D* remake(FILTER_PROC_VIDEO& video, const Body& body, int frame);
 	bool upload_video(FILTER_PROC_VIDEO& video, const Body& body, const AliasEffect& effect, int frame);
@@ -89,6 +96,7 @@ private:
 
 	std::vector<Use> uses_;
 	std::map<int, Layer> layers_;  // 0からのレイヤーの番号 → その上の物
+	Groups groups_;
 	Now now_;
 	long long revision_ = 0;
 	bool saving_ = false, warned_pose_ = false;

@@ -12,6 +12,7 @@
 #include "core/grid.h"
 #include "core/half.h"
 #include "core/past.h"
+#include "core/placement.h"
 #include "core/record.h"
 #include "core/share.h"
 #include "core/stepping.h"
@@ -48,6 +49,20 @@ void test_alias() {
 	CHECK(number_like(1.0, "") == "1.00");
 
 	CHECK(hash_text("a") != hash_text("b") && hash_text("abc") == hash_text("abc"));
+}
+
+// ずらす・拡大・回すの組み合わせ
+void test_placement() {
+	using namespace f2d;
+	const auto close = [](double a, double b) { return std::abs(a - b) < 1e-9; };
+	const Placement outer{ 10.0, 20.0, 2.0, 90.0 }, inner{ 3.0, 4.0, 0.5, -30.0 };
+	const Placement both = outer * inner;
+	CHECK(close(both.x, 10.0 - 8.0) && close(both.y, 20.0 + 6.0) && close(both.scale, 1.0) && close(both.angle, 60.0));
+	const Placement none = both.inverse() * both;
+	CHECK(close(none.x, 0.0) && close(none.y, 0.0) && close(none.scale, 1.0) && close(none.angle, 0.0));
+	CHECK((Placement{ 0.0, 0.0, 1.0, 300.0 } * Placement{ 0.0, 0.0, 1.0, 300.0 }).angle == 600.0);	// 何周もする動き
+	const Placement flat{ 5.0, 0.0, 0.0, 0.0 };
+	CHECK(std::isfinite(flat.inverse().x) && flat.inverse().scale == 1.0);
 }
 
 // 別のレイヤーの過去の絵の、得方
@@ -471,6 +486,7 @@ int main() {
 	test_share();
 	test_checkpoints();
 	test_alias();
+	test_placement();
 	test_past();
 	test_log_values();
 	test_grid();

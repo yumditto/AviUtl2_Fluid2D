@@ -5,11 +5,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <iterator>
+#include <limits>
 #include <mutex>
-#include <numbers>
+#include <utility>
 
 #include "host.h"
 #include "log.h"
+#include "text.h"
 
 namespace f2d {
 
@@ -22,21 +24,6 @@ struct Shift {
 	double video, frame;  // 動画の1コマと、シーンのフレームか動画のコマの短いほうに対する割合
 };
 constexpr Shift kShifts[] = { { 0.0, 0.25 }, { 0.5, 0.25 }, { 0.0, -0.25 } };	 // 切り捨て、四捨五入、切り捨てで1つ前になる物
-
-std::wstring widen(const std::string& s) {
-	const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
-	std::wstring w(static_cast<size_t>(std::max(n, 1)), L'\0');
-	MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, w.data(), n);
-	w.resize(static_cast<size_t>(std::max(n, 1)) - 1);
-	return w;
-}
-std::string narrow(LPCWSTR w) {
-	const int n = w ? WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr) : 0;
-	std::string s(static_cast<size_t>(std::max(n, 1)), '\0');
-	if (n > 0) WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), n, nullptr, nullptr);
-	s.resize(static_cast<size_t>(std::max(n, 1)) - 1);
-	return s;
-}
 
 // 番号を混ぜる。0にはならない
 uint64_t mix(uint64_t h, uint64_t v) {
@@ -68,7 +55,7 @@ std::vector<EffectKind> read_kinds(EDIT_SECTION& edit, OBJECT_HANDLE object, con
 double Layers::Body::shrink(int frame, const Use& use) const {
 	const Pose& pose = poses[static_cast<size_t>(std::clamp(frame - first, 0, static_cast<int>(poses.size()) - 1))];
 	const double scale = std::max({ std::abs(pose.scale_x), std::abs(pose.scale_y), 0.01f });
-	if (plan.how == PastPlan::How::Record) return std::max(use.fine, kRecordPixel) / scale;
+	if (plan.how == PastPlan::How::Record) return kRecordPixel / scale;	 // あとで「ぼかし」を弱めても使えるように、use.fine は見ない
 	return std::exp2(std::floor(std::max(std::log2(use.fine / scale), 0.0)));  // 大きさが少し変わるたびに作り直さないように、2倍ずつ変える
 }
 
@@ -100,13 +87,15 @@ Layers::Pose Layers::read_pose(const FILTER_PROC_VIDEO& video, const Body& body,
 		warned_pose_ = true;
 		log::warn(L"発生源のレイヤーの、X軸・Y軸の回転とZは見ないので、位置がずれます");
 	}
-	const double angle = p.rz * std::numbers::pi / 180.0, c = std::cos(angle), s = std::sin(angle);
-	const double cx = p.cx * p.sx, cy = p.cy * p.sy;  // 中心座標は、絵の真ん中からのずれ
-	out.x = static_cast<float>(p.x - (c * cx - s * cy));
-	out.y = static_cast<float>(p.y - (s * cx + c * cy));
-	out.scale_x = p.sx;
-	out.scale_y = p.sy;
-	out.angle = p.rz;
+	double cx = p.cx * p.sx, cy = p.cy * p.sy;	// 中心座標は、絵の真ん中からのずれ
+	Placement{ 0.0, 0.0, 1.0, p.rz }.turn(cx, cy);
+	// グループ制御の分は、p には入っていない（docs/05 #20）
+	const Placement at = groups_.at(*video.edit, body.layer, body.joins, frame) * Placement{ p.x - cx, p.y - cy, 1.0, p.rz };
+	out.x = static_cast<float>(at.x);
+	out.y = static_cast<float>(at.y);
+	out.scale_x = static_cast<float>(p.sx * at.scale);
+	out.scale_y = static_cast<float>(p.sy * at.scale);
+	out.angle = static_cast<float>(at.angle);
 	return out;
 }
 
@@ -116,9 +105,10 @@ void Layers::read_poses(const FILTER_PROC_VIDEO& video, Body& body, bool all) {
 		constexpr float kSame = 1e-3f;
 		return std::abs(a.x - b.x) < kSame && std::abs(a.y - b.y) < kSame && std::abs(a.scale_x - b.scale_x) < kSame && std::abs(a.scale_y - b.scale_y) < kSame && std::abs(a.angle - b.angle) < kSame;
 	};
-	if (body.first != first || static_cast<int>(body.poses.size()) != count) all = true;
+	if (body.first != first || static_cast<int>(body.poses.size()) != count || body.grouped != groups_.version()) all = true;
+	body.grouped = groups_.version();
 	if (!all) {
-		// 相手の設定に出ない変化（グループ制御など）を見つけるため、何か所かを比べる
+		// 設定の文字列に出ない変化を見つけるため、何か所かを比べる
 		constexpr int kSamples = 8;
 		const auto changed = [&](int frame) { return !same(read_pose(video, body, frame), body.poses[static_cast<size_t>(frame - first)]); };
 		all = body.covers(now_.frame) && changed(now_.frame);
@@ -148,11 +138,10 @@ uint64_t Layers::read_values(const FILTER_PROC_VIDEO& video, const Body& body, i
 	return body.plan.video ? mix(h, static_cast<uint64_t>(frame - body.start) + 1) : h;
 }
 
-void Layers::drop_recorded(Body& body) {
-	if (body.recorded.empty()) return;
+void Layers::drop_pictures(Body& body) {
 	const std::lock_guard lock(gpu().mutex);
-	for (const auto& [frame, serial] : body.recorded)
-		for (const Channel channel : { Channel::Alpha, Channel::Luma, Channel::Color }) pictures.erase(body.picture(frame, { 0, 0, channel }));
+	for (const uint64_t id : body.owned) pictures.erase(id);
+	body.owned.clear();
 	body.recorded.clear();
 }
 
@@ -182,9 +171,9 @@ void Layers::read_settings(FILTER_PROC_VIDEO& video, int number, Body& body) {
 	// 移動や時間で変わる絵では、物の長さと中間点の位置も効く
 	if (plan.how != PastPlan::How::Still) content += sections;
 	if (content != body.content) {
-		drop_recorded(body);
+		drop_pictures(body);
 		body.content = std::move(content);
-		body.key = mix(hash_text(body.content), 1);
+		body.key = mix(mix(hash_text(body.content), static_cast<uint64_t>(body.id)), static_cast<uint64_t>(body.start));
 		body.alias = std::move(alias);
 		body.plan = std::move(plan);
 		body.values.clear();
@@ -217,6 +206,7 @@ void Layers::read_bodies(FILTER_PROC_VIDEO& video, int number, Layer& layer, boo
 		}
 		Body b;
 		b.id = edit.get_object_id(object);
+		b.layer = number;
 		b.start = start;
 		b.end = end;
 		b.handle = object;
@@ -225,14 +215,15 @@ void Layers::read_bodies(FILTER_PROC_VIDEO& video, int number, Layer& layer, boo
 	}
 	const auto same_place = [](const Body& a, const Body& b) { return a.id == b.id && a.start == b.start && a.end == b.end; };
 	for (Body& o : layer.bodies)
-		if (std::none_of(found.begin(), found.end(), [&](const Body& b) { return same_place(o, b); })) drop_recorded(o);
+		if (std::none_of(found.begin(), found.end(), [&](const Body& b) { return same_place(o, b); })) drop_pictures(o);
 	if (!std::equal(found.begin(), found.end(), layer.bodies.begin(), layer.bodies.end(), same_place)) revision_++;
 	for (Body& b : found) {
 		const auto before = std::find_if(layer.bodies.begin(), layer.bodies.end(), [&](const Body& o) { return same_place(o, b); });
-		if (before == layer.bodies.end()) continue;
 		const OBJECT_HANDLE handle = b.handle;
-		b = std::move(*before);
+		if (before != layer.bodies.end()) b = std::move(*before);
 		b.handle = handle;
+		const bool joins = edit.get_object_flag(handle, OBJECT_FLAG_TYPE::ENABLE_GROUP);
+		if (std::exchange(b.joins, joins) != joins) b.grouped = 0;
 	}
 	layer.bodies = std::move(found);
 	// 今のフレームの物のほかは、描くたびに順番に見直す。再生中や書き出し中は変わらないので、少しでよい
@@ -241,6 +232,7 @@ void Layers::read_bodies(FILTER_PROC_VIDEO& video, int number, Layer& layer, boo
 		Body& b = layer.bodies[i];
 		const bool turn = (i + count - layer.next % count) % count < each;
 		if (all || turn || b.placing.empty() || b.covers(now_.frame)) read_settings(video, number, b);
+		else if (b.grouped != groups_.version()) read_poses(video, b, true);
 	}
 	layer.next += each;
 	for (Body& b : layer.bodies) {
@@ -316,6 +308,30 @@ ID3D11Texture2D* Layers::remake(FILTER_PROC_VIDEO& video, const Body& body, int 
 	return ok ? video.get_image_resource_texture2d(kRemade) : nullptr;
 }
 
+// 絵を残す。gpu().mutex を持って呼ぶ
+bool Layers::keep(Body& body, int frame, const Use& use, ID3D11Texture2D* image) {
+	// 上限を超えたら、また作れる物から捨てる。Still の絵は1枚で全部のフレームに使うので、最後まで残す
+	const auto how = body.plan.how;
+	const int drop_first = how == PastPlan::How::Remake ? -1 : how == PastPlan::How::Record ? frame : std::numeric_limits<int>::max();
+	const uint64_t id = body.picture(frame, use);
+	std::wstring error;
+	if (!pictures.add(gpu().device, id, image, use.channel, body.shrink(frame, use), drop_first, error)) {
+		log::error(L"発生源の絵を残せない：%ls", error.c_str());
+		return false;
+	}
+	if (how != PastPlan::How::Remake) body.owned.insert(id);
+	return true;
+}
+
+// frame の絵を作り直して残す
+bool Layers::make(FILTER_PROC_VIDEO& video, Body& body, int frame, const Use& use) {
+	ID3D11Texture2D* const image = remake(video, body, frame);
+	if (!image) return false;
+	const std::lock_guard lock(gpu().mutex);
+	const sim::StateScope scope(gpu().device);
+	return keep(body, frame, use, image);
+}
+
 // 作り直した絵が本物と違ったとき、次のやり方にする。もうなければ、記録を使うことにして false
 bool Layers::next_shift(int number, Body& body) {
 	body.checks = 0;
@@ -333,13 +349,10 @@ bool Layers::next_shift(int number, Body& body) {
 void Layers::verify(FILTER_PROC_VIDEO& video, int number, Body& body, ID3D11Texture2D* real, const Use& use) {
 	body.checked = now_.frame;
 	do {
-		ID3D11Texture2D* const image = remake(video, body, now_.frame);
-		if (!image) return use_record(number, body, "過去の絵を作り直せない");
+		if (!make(video, body, now_.frame, use)) return use_record(number, body, "過去の絵を作り直せない");
 		const std::lock_guard lock(gpu().mutex);
 		const sim::StateScope scope(gpu().device);
 		const uint64_t id = body.picture(now_.frame, use);
-		std::wstring error;
-		if (!pictures.add(gpu().device, id, image, use.channel, body.shrink(now_.frame, use), -1, error)) return;
 		pictures.collect(gpu().device, true);
 		pictures.compare(gpu().device, id, real);
 		const auto answer = pictures.collect(gpu().device, true);
@@ -366,22 +379,22 @@ void Layers::take_now(FILTER_PROC_VIDEO& video, int number, Layer& layer) {
 	constexpr int kChecks = 4;	// 同じコマが続くと丸め方の違いが出ないので、何フレームかで確かめる
 	if (body->plan.how == PastPlan::How::Remake && body->checks < kChecks && body->checked != now_.frame) verify(video, number, *body, real, *std::find_if(uses_.begin(), uses_.end(), [&](const Use& u) { return u.layer == number; }));
 
-	const std::lock_guard lock(gpu().mutex);
-	auto& device = gpu().device;
-	const sim::StateScope scope(device);
-	const bool record = body->plan.how == PastPlan::How::Record;
-	if (record && body->recorded.try_emplace(now_.frame, body->replaced).second) revision_++;
 	for (const Use& use : uses_) {
 		if (use.layer != number) continue;
+		const auto kept = [&] {
+			const std::lock_guard lock(gpu().mutex);
+			return pictures.has(body->picture(now_.frame, use));
+		};
+		// 作り直した絵と本物は、色の丸めが少し違うことがある。混ぜると、同じフレームの結果が変わる（v0.3.1 の実機）。作り直せる物では、本物は見比べるだけにする
+		if (body->plan.how == PastPlan::How::Remake && !kept() && !make(video, *body, now_.frame, use)) use_record(number, *body, "過去の絵を作り直せない");
+		const bool record = body->plan.how == PastPlan::How::Record;
+		if (record && body->recorded.try_emplace(now_.frame, body->replaced).second) revision_++;
+
+		const std::lock_guard lock(gpu().mutex);
+		const sim::StateScope scope(gpu().device);
 		const uint64_t id = body->picture(now_.frame, use);
-		if (pictures.has(id)) {
-			pictures.compare(device, id, real);
-			continue;
-		}
-		std::wstring error;
-		if (pictures.add(device, id, real, use.channel, body->shrink(now_.frame, use), record ? now_.frame : -1, error)) continue;
-		log::error(L"発生源の絵を残せない：%ls", error.c_str());
-		if (record) body->recorded.erase(now_.frame);
+		if (pictures.has(id)) pictures.compare(gpu().device, id, real);
+		else if (!keep(*body, now_.frame, use, real) && record) body->recorded.erase(now_.frame);
 	}
 }
 
@@ -421,7 +434,7 @@ void Layers::read(FILTER_PROC_VIDEO& video, const std::vector<Use>& uses, bool s
 	uses_ = uses;
 	std::erase_if(layers_, [&](auto& l) {
 		if (std::any_of(uses.begin(), uses.end(), [&](const Use& u) { return u.layer == l.first; })) return false;
-		for (Body& b : l.second.bodies) drop_recorded(b);
+		for (Body& b : l.second.bodies) drop_pictures(b);
 		return true;
 	});
 	if (uses.empty()) return;
@@ -429,7 +442,12 @@ void Layers::read(FILTER_PROC_VIDEO& video, const std::vector<Use>& uses, bool s
 		const std::lock_guard lock(gpu().mutex);
 		collect();
 	}
-	for (const Use& u : uses) layers_.try_emplace(u.layer);
+	int last = 0;
+	for (const Use& u : uses) {
+		layers_.try_emplace(u.layer);
+		last = std::max(last, u.layer);
+	}
+	groups_.read(video, last, all);
 	for (auto& [number, layer] : layers_) {
 		read_bodies(video, number, layer, all);
 		take_now(video, number, layer);
@@ -491,15 +509,7 @@ bool Layers::prepare(FILTER_PROC_VIDEO& video, const Record& record, int from, i
 				if (body->recorded.erase(frame)) revision_++;
 				return true;
 			}
-			ID3D11Texture2D* const image = remake(video, *body, frame);
-			bool ok = false;
-			if (image) {
-				const std::lock_guard lock(gpu().mutex);
-				const sim::StateScope scope(gpu().device);
-				std::wstring error;
-				ok = pictures.add(gpu().device, s.picture, image, u.channel, body->shrink(frame, u), -1, error);
-			}
-			if (ok) continue;
+			if (make(video, *body, frame, u)) continue;
 			use_record(u.layer, *body, "過去の絵を作り直せない");
 			return true;
 		}

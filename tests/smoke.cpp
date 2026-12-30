@@ -12,6 +12,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/half.h"
@@ -185,12 +186,14 @@ struct FakeObject {
 	int layer = 0, start = 0, end = 0;
 	std::vector<FakeEffect> effects;
 	std::function<OBJECT_IMAGE_PARAM(int)> pose;  // シーンのフレーム → 位置
+	bool joins = true;							  // グループ制御の対象になるか
 };
 std::vector<FakeObject> g_objects;
 int g_executed = 0;		 // exec_effect で入力を作った数
 int g_brightness = 255;	 // 「謎の入力」の色。設定に出ない変化
 bool g_wrong_remake = false;  // exec_effect が、本物と違う絵を作る
 double g_video_offset = 0.0;  // 本物の動画の、コマの丸め方（切り捨てる前に足す、コマの数）
+float g_video_shade = 0.0f;	  // 本物の動画と、キャッシュから読んだ動画の、色の丸めの違い
 constexpr int kVideoRate = 30, kVideoFrames = 90;
 
 FakeObject* fake(OBJECT_HANDLE object) {
@@ -244,7 +247,7 @@ ComPtr<ID3D11Texture2D> input_image(const std::string& name, const std::function
 ComPtr<ID3D11Texture2D> real_image(const FakeObject& o, int frame) {
 	const FakeEffect& input = o.effects.front();
 	if (input.name == "動画ファイル") {
-		const float v = video_color(std::atof(input.items[1].second.c_str()) + static_cast<double>(frame - o.start) / kFps + g_video_offset / kVideoRate);
+		const float v = video_color(std::atof(input.items[1].second.c_str()) + static_cast<double>(frame - o.start) / kFps + g_video_offset / kVideoRate) + g_video_shade;
 		return create_image(40, 40, { { v, v, v, 1.0f } });
 	}
 	return input_image(input.name, [&](const char* key) {
@@ -290,6 +293,15 @@ void setup_layers() {
 		*flag = EDIT_HANDLE::EFFECT_FLAG_VIDEO;
 		return true;
 	};
+	e.count_object_effect = [](OBJECT_HANDLE object, LPCWSTR name) {
+		const auto& list = fake(object)->effects;
+		return static_cast<int>(std::count_if(list.begin(), list.end(), [&](const FakeEffect& f) { return f.name == narrow(name); }));
+	};
+	e.get_object_flag = [](OBJECT_HANDLE object, OBJECT_FLAG_TYPE type) {
+		check(type == OBJECT_FLAG_TYPE::ENABLE_GROUP, "聞くのは、グループ制御の対象かだけ");
+		return !fake(object) || fake(object)->joins;
+	};
+	e.get_layer_enable = [](int) { return true; };
 	auto& v = g_video;
 	const auto frame_at = [](double offset) { return now_frame() + static_cast<int>(std::lround(offset * kFps)); };
 	static const auto at = frame_at;
@@ -360,9 +372,13 @@ void setup_edit() {
 	e.get_effect_track_value = [](EFFECT_HANDLE effect, LPCWSTR name, double frame, double* value) {
 		if (const FakeEffect* const f = fake_effect(effect)) {
 			const auto move = f->moves.find(narrow(name));
-			if (move == f->moves.end()) return false;
-			*value = moved(move->second, frame);
-			return true;
+			if (move != f->moves.end()) {
+				*value = moved(move->second, frame);
+				return true;
+			}
+			const auto i = std::find_if(f->items.begin(), f->items.end(), [&](const auto& pair) { return pair.first == narrow(name); });
+			if (i != f->items.end()) *value = std::atof(i->second.c_str());
+			return i != f->items.end();
 		}
 		const auto move = g_moves.find(name);
 		*value = move == g_moves.end() ? item<FILTER_ITEM_TRACK>(0, name)->value : moved(move->second, frame);
@@ -623,6 +639,8 @@ constexpr int kLayer = 6;
 const FakeEffect kOutput{ "標準描画", EDIT_HANDLE::EFFECT_TYPE_OUTPUT, { { "X", "0.00" } }, {}, true };
 const FakeEffect kShape{ "図形", EDIT_HANDLE::EFFECT_TYPE_INPUT, { { "図形の種類", "四角形" }, { "サイズ", "40" } }, {}, true };
 
+const FakeEffect kVideo{ "動画ファイル", EDIT_HANDLE::EFFECT_TYPE_INPUT, { { "ファイル", "C:\\a.mp4" }, { "再生位置", "0.500" }, { "再生速度", "100.00" }, { "トラック", "0" }, { "ループ再生", "0" } }, {}, true };
+
 OBJECT_IMAGE_PARAM place(float x, float y) {
 	OBJECT_IMAGE_PARAM p{};
 	p.x = x;
@@ -691,11 +709,10 @@ void test_layers(void* fluid) {
 	check(finish(kFrame - 20, fluid) != growing && finish(kFrame, fluid) == growing, "戻っても同じ絵");
 
 	// 動画。コマの丸め方は、本物と比べて選ぶ
-	const FakeEffect video{ "動画ファイル", EDIT_HANDLE::EFFECT_TYPE_INPUT, { { "ファイル", "C:\\a.mp4" }, { "再生位置", "0.500" }, { "再生速度", "100.00" }, { "トラック", "0" }, { "ループ再生", "0" } }, {}, true };
 	channel->value = 1;	 // 輝度
 	for (const double offset : { 0.1, 0.6, -0.1 }) {
 		g_video_offset = offset;
-		g_objects = { { 4, kLayer, kStart, kEnd, { video, kOutput }, [=](int) { return place(0.0f, 0.0f); } } };
+		g_objects = { { 4, kLayer, kStart, kEnd, { kVideo, kOutput }, [=](int) { return place(0.0f, 0.0f); } } };
 		finish(kFrame, fluid);
 		finish(kFrame + 1, fluid);	 // 1枚では、どの丸め方か決まらないことがある
 		const auto jumped = finish(kFrame, fluid);
@@ -711,6 +728,114 @@ void test_layers(void* fluid) {
 	check(red[middle] > 0.5f && red[middle + 1] < 0.01f && red == in_order(kFrame), "絵の色の煙");
 	channel->value = 0;
 	use_layer(false);
+}
+
+// 作り直した絵を捨てたあとで本物が描かれても、前と同じ結果になる
+void test_remade(void* fluid) {
+	constexpr int kFrame = kStart + 30;
+	use_layer(true);
+	item<FILTER_ITEM_SELECT>(0, L"発生源1::使う値")->value = 1;	 // 輝度
+	auto* const memory = item<FILTER_ITEM_TRACK>(0, L"品質::メモリの上限");
+	const double usual = std::exchange(memory->value, 0.0);
+	g_video_offset = 0.1;
+	g_video_shade = 0.003f;
+	g_objects = { { 8, kLayer, kStart, kEnd, { kVideo, kOutput }, [](int) { return place(0.0f, 0.0f); } } };
+	finish(kFrame, fluid);
+	g_clear_cache(&g_edit);
+	for (int frame = kStart; frame <= kFrame; frame++) finish(frame, fluid);
+	clear_cache();
+	g_video_shade = 0.0f;
+	memory->value = usual;
+	item<FILTER_ITEM_SELECT>(0, L"発生源1::使う値")->value = 0;
+	use_layer(false);
+}
+
+// グループ制御で動く物を、発生源にする
+void test_groups(void* fluid) {
+	constexpr int kFrame = kStart + 14;
+	use_layer(true);
+	const auto group = [](int layer, const char* reach) {
+		const FakeEffect effect{ "グループ制御",
+								 EDIT_HANDLE::EFFECT_TYPE_CONTROL,
+								 { { "X", "0.00" }, { "Y", "0.00" }, { "Z", "0.00" }, { "中心X", "0.00" }, { "中心Y", "0.00" }, { "X軸回転", "0.00" }, { "Z軸回転", "0.00" }, { "拡大率", "100.000" }, { "対象レイヤー数", reach } },
+								 {},
+								 true };
+		return FakeObject{ 100 + layer, layer, kStart - 5, kEnd, { effect }, {}, true };
+	};
+	const auto shape = [](std::function<OBJECT_IMAGE_PARAM(int)> pose) { return FakeObject{ 1, kLayer, kStart, kEnd, { kShape, kOutput }, std::move(pose), true }; };
+	const auto still = [](int) { return place(60.0f, 30.0f); };
+	const auto near_to = [](const std::vector<float>& a, const std::vector<float>& b) {
+		float most = 0.0f;
+		for (size_t i = 0; i < a.size(); i++) most = std::max(most, std::abs(a[i] - b[i]));
+		return most < 0.002f;
+	};
+	// グループ制御なしで、物を pose のとおりに動かした絵
+	const auto direct = [&](std::function<OBJECT_IMAGE_PARAM(int)> pose) {
+		const auto keep = std::exchange(g_objects, { shape(std::move(pose)) });
+		auto pixels = finish(kFrame, fluid);
+		g_objects = keep;
+		return pixels;
+	};
+	const auto alone = direct(still);
+
+	// 位置。端の値の間をまっすぐ動く
+	const auto run_x = [](int frame) { return -120.0f + 2.0f * static_cast<float>(frame - kStart); };
+	const std::map<int, double> across = { { kStart, -120.0 }, { kStart + 100, 80.0 } };
+	const auto slid = direct([&](int frame) { return place(60.0f + run_x(frame), 30.0f); });
+	g_objects = { group(kLayer - 1, "1"), shape(still) };
+	g_objects[0].effects[0].moves["X"] = across;
+	check(near_to(finish(kFrame, fluid), slid) && !near_to(slid, alone), "グループ制御の動きに付いて行く");
+	check(logged({ "グループ制御を見つけた", "レイヤー6", "対象レイヤー数 1" }), "グループ制御のログ");
+	check(near_to(in_order(kFrame), slid), "順に描いても同じ");
+
+	// 対象にならないとき
+	g_objects[1].joins = false;
+	check(near_to(finish(kFrame, fluid), alone), "対象から外した物は動かない");
+	g_objects[1].joins = true;
+	check(near_to(finish(kFrame, fluid), slid), "対象に戻せば動く");
+	g_objects[0].layer = kLayer - 2;
+	check(near_to(finish(kFrame, fluid), alone), "対象レイヤー数より下の物は動かない");
+	g_objects[0].effects[0].items.back().second = "0";
+	check(near_to(finish(kFrame, fluid), slid), "対象レイヤー数が0なら、下の全部が動く");
+
+	// 拡大率・回転・中心と、グループ制御のグループ制御
+	g_objects.push_back(group(kLayer - 1, "1"));
+	auto& inner = g_objects.back().effects[0];
+	inner.items[7].second = "150.000";
+	inner.items[3].second = "10.00";
+	inner.moves["Z軸回転"] = { { kStart, 0.0 }, { kStart + 100, 300.0 } };
+	const auto turned = direct([&](int frame) {
+		const double a = 3.0 * (frame - kStart) * 3.14159265358979 / 180.0, x = (60.0 - 10.0) * 1.5, y = 30.0 * 1.5;
+		OBJECT_IMAGE_PARAM p = place(run_x(frame) + static_cast<float>(std::cos(a) * x - std::sin(a) * y), static_cast<float>(std::sin(a) * x + std::cos(a) * y));
+		p.sx = p.sy = 1.5f;
+		p.rz = 3.0f * static_cast<float>(frame - kStart);
+		return p;
+	});
+	check(near_to(finish(kFrame, fluid), turned) && !near_to(turned, slid), "重なったグループ制御の、拡大率と回転と中心");
+	g_objects.back().joins = false;
+	check(!near_to(finish(kFrame, fluid), turned), "上のグループ制御の対象から外す");
+	g_objects.pop_back();
+
+	// 「流体」も同じグループ制御で動くなら、「流体」から見た位置は変わらない
+	g_object.layer = g_object.effect_layer = kLayer - 1;
+	g_object.flag = OBJECT_INFO::FLAG_GROUP_TARGET;
+	check(near_to(finish(kFrame, fluid), alone), "「流体」と一緒に動く分は入れない");
+	check(g_log_errors == 0, "ここまで注意は出ない");
+	g_object.layer = g_object.effect_layer = 0;
+	g_object.flag = 0;
+
+	// 見ない物があれば、ログに出す
+	g_objects[0].effects[0].items[5].second = "30.00";
+	g_objects[0].effects.push_back({ "ぼかし", EDIT_HANDLE::EFFECT_TYPE_FILTER, { { "範囲", "5" } }, {}, true });
+	finish(kFrame, fluid);
+	check(g_log_errors == 2 && logged({ "グループ制御のX軸" }) && logged({ "グループ制御に足した効果" }), "見ない設定を知らせる");
+	g_objects[0].effects.pop_back();
+	g_objects[0].effects[0].items.back().first = "範囲";
+	finish(kFrame, fluid);
+	check(g_log_errors == 3 && logged({ "グループ制御の項目の名前", "拡大率、範囲" }), "項目の名前が違うことを知らせる");
+	use_layer(false);
+	g_log_errors = 0;
+	clear_cache();
 }
 
 // 過去の絵の記録、足りないときの帯、「事前計算」
@@ -970,6 +1095,8 @@ bool run(const wchar_t* path, const std::wstring& name) {
 	test(L"moves", test_moves, EDIT_HANDLE::EDIT_STATE_SAVE);
 	test(L"wait", test_wait, EDIT_HANDLE::EDIT_STATE_EDIT);
 	test(L"layers", test_layers, EDIT_HANDLE::EDIT_STATE_EDIT);
+	test(L"remade", test_remade, EDIT_HANDLE::EDIT_STATE_EDIT);
+	test(L"groups", test_groups, EDIT_HANDLE::EDIT_STATE_EDIT);
 	test(L"past", test_past, EDIT_HANDLE::EDIT_STATE_EDIT);
 	test(L"times", test_times, EDIT_HANDLE::EDIT_STATE_EDIT);
 	check(found, "テストの名前");

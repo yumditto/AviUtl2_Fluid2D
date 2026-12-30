@@ -133,6 +133,7 @@ if(F2D_BUILD_PLUGIN)
 		src/plugin/buttons.cpp
 		src/plugin/fluid_object.cpp
 		src/plugin/fluidize.cpp
+		src/plugin/groups.cpp
 		src/plugin/history.cpp
 		src/plugin/host.cpp
 		src/plugin/items.cpp
