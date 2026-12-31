@@ -90,7 +90,7 @@ void Simulation::keep_in_memory(Device& device, int frame) {
 void Simulation::examine(Device& device, Fingerprint::Difference& d, Pictures* pictures) {
 	constexpr int kMost = 8;
 	const auto now = states_.vram().find(d.frame), from = states_.vram().find(d.frame - 1);
-	if (d.misread || d.texels) return;
+	if (d.texels) return;
 	d.texels = -1;
 	if (now == states_.vram().end() || from == states_.vram().end() || examined_++ >= kMost) return;
 	FluidState again;

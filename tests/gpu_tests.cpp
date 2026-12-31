@@ -356,7 +356,7 @@ void test_fingerprint(ID3D11Device* d3d) {
 	f.drop_from(1);
 	add(1, 5);
 	f.collect(device, true);
-	CHECK(f.report().compared == 5 && f.report().misread == 0);
+	CHECK(f.report().compared == 5);
 	// 控えの煙の1画素を変えると、次のフレームから結果が変わる。見つけてすぐ、もう一度計算して見比べる（今の計算どうしは同じ）
 	Simulation broken;
 	const auto record = std::make_shared<const Record>(small_record());
@@ -371,7 +371,8 @@ void test_fingerprint(ID3D11Device* d3d) {
 	broken.fingerprint().collect(device, true);
 	CHECK(ok(broken.advance(device, record, 32, many, error), error));
 	const auto wrong = broken.fingerprint().take_differences();
-	CHECK(wrong.size() == 1 && wrong[0].frame == 31 && !wrong[0].misread && wrong[0].texels == 0);
+	CHECK(wrong.size() == 1 && wrong[0].frame == 31 && wrong[0].texels == 0);
+	if (wrong.size() == 1) CHECK(wrong[0].amount > 0.5 && wrong[0].amount < 1.5 && broken.fingerprint().report().most >= wrong[0].amount);  // 変えた1画素の量は1
 }
 
 // 待つ時間を過ぎたら途中で止め、続きから進む。着いた絵は、一度に計算したときと同じ

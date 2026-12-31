@@ -5,7 +5,7 @@
 [project]
 id = "Fluid2D"
 name = "Fluid2D"
-version = "0.3.7"
+version = "0.3.8"
 
 [build_group]
 cmake_debug = [

@@ -19,18 +19,17 @@ float4 weights(float f) {
 }
 
 // at は煙の画像の上の位置（画素の数）。流れ出る端の外は0
+// 番号で読む配列を使わず、くり返しも開く。実機のGPUで、煙の計算だけがときどき違う答えになったため（docs/05 #32）
 float4 smoke_at(Texture2D<float4> image, float2 at, int2 count) {
 	at = clamp(at, -4.0, float2(count) + 4.0) - 0.5;
 	const int2 i = int2(floor(at));
 	const float2 f = at - float2(i);
-	int2 place[4];
-	for (int k = 0; k < 4; k++) place[k] = border(i + k - 1, count);
 	const float4 wx = weights(f.x), wy = weights(f.y);
 	float4 sum = 0.0, low = 1e9, high = 0.0;
-	for (int y = 0; y < 4; y++) {
+	[unroll] for (int y = 0; y < 4; y++) {
 		float4 row = 0.0;
-		for (int x = 0; x < 4; x++) {
-			const float4 v = image[int2(place[x].x, place[y].y)];
+		[unroll] for (int x = 0; x < 4; x++) {
+			const float4 v = image[border(i + int2(x, y) - 1, count)];
 			row += v * wx[x];
 			if ((x == 1 || x == 2) && (y == 1 || y == 2)) {
 				low = min(low, v);

@@ -10,6 +10,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "anchors.h"
 #include "effects.h"
@@ -68,6 +69,7 @@ struct Instance {
 	bool failed = false, lacked = false;  // 同じことを毎フレームログに出さない
 	bool drawing = false;
 	int reported = 0;  // ログに出した、計算し直して違った所の数
+	std::vector<std::wstring> origins;	// そのうち、始めの何個かの短い説明
 };
 
 // 今ある「流体」。エフェクトのID → データ。gpu().mutex を持って使う
@@ -84,8 +86,12 @@ void clear(Instance& inst) {
 	simulation.clear();
 	inst.saving.reset();
 	std::wstring different = std::to_wstring(same.different);
-	if (same.different) different += L"（最初は " + std::to_wstring(same.first) + L" フレーム目）";
-	if (same.misread) different += L"。確かめるときに読み違えた数 " + std::to_wstring(same.misread);
+	if (same.different) {
+		wchar_t most[64];
+		std::swprintf(most, std::size(most), L"、いちばん大きい違い %.3g", same.most);
+		different += L"（最初は " + std::to_wstring(same.first) + L" フレーム目" + most + L"）";
+		for (const auto& origin : inst.origins) different += L" " + origin;
+	}
 	// 別のレイヤーの過去の絵は、消すとまた描かれるまで作れないので残す
 	const auto& pictures = inst.layers.pictures;
 	const std::wstring kept = pictures.count() ? L"。別のレイヤーの絵 " + std::to_wstring(pictures.count()) + L" 枚 " + std::to_wstring(std::lround(pictures.bytes() / 1e6)) + L" MB は残した" : L"";
@@ -93,23 +99,25 @@ void clear(Instance& inst) {
 			  static_cast<double>(vram) * mb, static_cast<int>(memory), static_cast<double>(memory) * mb, simulation.computed(), same.compared, different.c_str(), kept.c_str());
 }
 
-// 計算し直した結果が前と違ったとき、どこの何が違ったかをログに出す（docs/05 #32）
+// 計算し直した結果が前と違ったとき、どこの何が違ったかをログに出す（docs/05 #32）。「キャッシュを消す」の行にも、始めの何個かを短く入れる
 void report_differences(Instance& inst) {
 	using F = sim::Fingerprint;
 	for (const auto& d : inst.preview.simulation.fingerprint().take_differences()) {
 		constexpr int kMost = 20;
-		if (inst.reported++ >= kMost) continue;
-		wchar_t place[128];
-		std::swprintf(place, std::size(place), L"違う場所は、流速 %d・熱 %d・煙 %d（画面を64に分けた数。左から %d、上から %d）", d.places[F::kVelocity], d.places[F::kHeat], d.places[F::kSmoke], d.x + 1, d.y + 1);
-		if (d.misread) {
-			log::info(L"計算のすぐあとに読んだ値が、もう一度読んだ値と違った：%d フレーム目（%lld 番目の計算）。%ls。計算した状態は1つなので、絵は変わらない", d.frame, d.now, place);
-			continue;
+		constexpr size_t kShort = 4;
+		wchar_t again[128] = L"やり直していない";
+		if (d.texels == 0) std::swprintf(again, std::size(again), L"やり直しても今と同じ");
+		else if (d.texels > 0) std::swprintf(again, std::size(again), L"やり直すと %d 画素違う（%.6g と %.6g）", *d.texels, d.now_value, d.again_value);
+		if (inst.origins.size() < kShort) {
+			wchar_t text[256];
+			std::swprintf(text, std::size(text), L"[%d：%lld→%lld 番目、流速%d 熱%d 煙%d 値%d 升目%d 絵%d/%d、差 %.3g、%ls]", d.frame, d.before, d.now, d.places[F::kVelocity], d.places[F::kHeat], d.places[F::kSmoke], d.values ? 1 : 0,
+						  d.places[F::kOpen], d.places[F::kShapes], d.places[F::kPictures], d.amount, again);
+			inst.origins.push_back(text);
 		}
-		wchar_t again[128] = L"やり直しては確かめていない";
-		if (d.texels == 0) std::swprintf(again, std::size(again), L"もう一度計算しても、今の結果と同じ");
-		else if (d.texels > 0) std::swprintf(again, std::size(again), L"もう一度計算すると、今の結果と %d 画素違い、いちばん違う所は %.6g と %.6g", *d.texels, d.now_value, d.again_value);
-		log::warn(L"計算し直した結果が、前と違った：%d フレーム目（%lld 番目と %lld 番目の計算）。%ls。使った物は、値が%ls、障害物の升目 %d・障害物の絵 %d・発生源の絵 %d。%ls", d.frame, d.before, d.now, place,
-				  d.values ? L"違う" : L"同じ", d.places[F::kOpen], d.places[F::kShapes], d.places[F::kPictures], again);
+		if (inst.reported++ >= kMost) continue;
+		log::warn(L"計算し直した結果が、前と違った：%d フレーム目（%lld 番目と %lld 番目の計算）。違う場所は、流速 %d・熱 %d・煙 %d（画面を64に分けた数。左から %d、上から %d）。煙の量の差は %.3g。使った物は、値が%ls、障害物の升目 %d・障害物の絵 %d・発生源の絵 %d。%ls",
+				  d.frame, d.before, d.now, d.places[F::kVelocity], d.places[F::kHeat], d.places[F::kSmoke], d.x + 1, d.y + 1, d.amount, d.values ? L"違う" : L"同じ", d.places[F::kOpen], d.places[F::kShapes], d.places[F::kPictures],
+				  again);
 	}
 }
 
