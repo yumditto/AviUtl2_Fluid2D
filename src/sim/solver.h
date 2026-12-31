@@ -11,6 +11,7 @@
 #include "core/params.h"
 #include "core/stepping.h"
 #include "sim/device.h"
+#include "sim/gpu_clock.h"
 #include "sim/multigrid.h"
 #include "sim/pictures.h"
 #include "sim/shape.h"
@@ -87,6 +88,18 @@ private:
 	std::optional<Used> used_;	// 今の定数を作った値
 	uint64_t values_ = 0;
 	Multigrid multigrid_;
+
+public:
+	// 確認用（selfcheck.cpp）。ほかの流体とは分け合わない
+	static std::shared_ptr<Solver> make_for_check(Device& device, const Grid& grid, std::wstring& error);
+	int variant = 0;  // 煙の計算のやり方。0 今のまま、1 厳密、2 配列なし、3 2つに分ける、4 1回ごとに待つ
+	GpuClock smoke_clock;
+
+private:
+	bool checking_ = false;
+	ComPtr<ID3D11ComputeShader> gis_, noarray_, first_, second_;
+	Device::Texture ways_;
+	void rest(Device& device) const;
 	Device::Texture velocity_[2], heat_[2], smoke_, tint_;	// 計算の途中
 	Device::Texture spread_;  // 障害物の中まで広げた流れ（障害物があるときだけ）
 	std::array<Stamp, kMaxSources> stamps_;

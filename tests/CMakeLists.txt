@@ -44,7 +44,7 @@ if(WIN32 AND NOT F2D_FAKE_SHADERS)
 		if(MINGW)
 			target_link_options(f2d_smoke PRIVATE -municode)
 		endif()
-		foreach(name play sources moves wait layers remade copied groups obstacles past times)
+		foreach(name play sources moves wait layers remade copied groups obstacles past times selfcheck)
 			add_test(NAME plugin_${name} COMMAND f2d_smoke $<TARGET_FILE:f2dplugin> ${name})
 		endforeach()
 		set_tests_properties(plugin_wait PROPERTIES RUN_SERIAL TRUE)  # 時間を測る

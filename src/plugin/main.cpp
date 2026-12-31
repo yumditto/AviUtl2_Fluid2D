@@ -9,6 +9,7 @@
 #include "precompute.h"
 #include "redraw.h"
 #include "sdk.h"
+#include "selfcheck.h"
 
 namespace {
 
@@ -32,6 +33,7 @@ EXTERN_C __declspec(dllexport) bool InitializePlugin(DWORD version) {
 EXTERN_C __declspec(dllexport) DWORD RequiredVersion() { return 2012400; }
 
 EXTERN_C __declspec(dllexport) void UninitializePlugin() {
+	f2d::selfcheck::stop();
 	f2d::precompute::stop();
 	f2d::redraw::stop();
 	const std::lock_guard lock(f2d::gpu().mutex);

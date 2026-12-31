@@ -44,12 +44,13 @@ public:
 	// 前に受け取ったあとの分
 	std::vector<Difference> take_differences() { return std::exchange(differences_, {}); }
 
-private:
 	struct Values {
 		std::array<uint32_t, static_cast<size_t>(kParts) * kAcross * kAcross> gpu{};  // 種類、縦、横の順
 		uint64_t things = 0;	 // 発生源と障害物の値
 		long long turn = 0;		 // 何番目に計算した物か
 	};
+	bool keep_raw = false;	// 確認用：届いた物を raw に残す
+	std::vector<std::pair<int, Values>> raw;
 	struct Waiting {
 		int frame;
 		ComPtr<ID3D11Buffer> buffer;  // メインメモリ

@@ -13,6 +13,7 @@ bool Fingerprint::prepare(Device& device) {
 	Fingerprint fresh;
 	fresh.report_ = report_;
 	fresh.turn_ = turn_;
+	fresh.keep_raw = keep_raw;
 	*this = std::move(fresh);
 	generation_ = device.generation();
 	std::wstring error;
@@ -125,7 +126,8 @@ void Fingerprint::collect(Device& device, bool wait) {
 		if (SUCCEEDED(hr)) {
 			std::memcpy(w.values.gpu.data(), m.pData, sizeof(Values::gpu));
 			device.context()->Unmap(w.buffer.Get(), 0);
-			compare(w.frame, w.values);
+			if (keep_raw) raw.push_back({ w.frame, w.values });
+			else compare(w.frame, w.values);
 			spare_.push_back(std::move(w.buffer));
 		}
 		waiting_.pop_front();

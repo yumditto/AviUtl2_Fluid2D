@@ -28,6 +28,10 @@
 #include "shaders/project_solid_cs.h"
 #include "shaders/solid_flow_cs.h"
 #include "shaders/solid_open_cs.h"
+#include "shaders/smoke_gis_cs.h"
+#include "shaders/smoke_noarray_cs.h"
+#include "shaders/smoke_first_cs.h"
+#include "shaders/smoke_second_cs.h"
 
 namespace f2d::sim {
 
@@ -103,6 +107,12 @@ std::shared_ptr<Solver> Solver::share(Device& device, const Grid& grid, std::wst
 	return made;
 }
 
+std::shared_ptr<Solver> Solver::make_for_check(Device& device, const Grid& grid, std::wstring& error) {
+	auto made = std::make_shared<Solver>();
+	made->checking_ = true;
+	return made->prepare(device, grid, error) ? made : nullptr;
+}
+
 bool Solver::prepare(Device& device, const Grid& grid, std::wstring& error) {
 	device_ = device.device();
 	for (auto& t : velocity_)
@@ -113,7 +123,9 @@ bool Solver::prepare(Device& device, const Grid& grid, std::wstring& error) {
 	if (!multigrid_.prepare(device, grid, error)) return false;
 	grid_ = grid;
 #define F2D_MAKE(name, out) device.create_compute(name, sizeof(name), out, error)
-	// 障害物があるときは、障害物を見る方を使う
+	if (checking_ && grid.solid && !(F2D_MAKE(g_smoke_gis_cs, gis_) && F2D_MAKE(g_smoke_noarray_cs, noarray_) && F2D_MAKE(g_smoke_first_cs, first_) && F2D_MAKE(g_smoke_second_cs, second_) &&
+						device.create_texture(static_cast<UINT>(grid.smoke_x), static_cast<UINT>(grid.smoke_y), DXGI_FORMAT_R32G32B32A32_FLOAT, ways_, error)))
+		return false;
 #define F2D_MAKE_EITHER(name, out) (grid.solid ? F2D_MAKE(g_##name##_solid_cs, out) : F2D_MAKE(g_##name##_cs, out))
 	return F2D_MAKE(g_emit_cs, emit_) && (!grid.solid || (F2D_MAKE(g_solid_open_cs, open_) && F2D_MAKE(g_solid_flow_cs, flow_))) && F2D_MAKE_EITHER(force, force_) && F2D_MAKE_EITHER(divergence, divergence_) &&
 		   F2D_MAKE_EITHER(project, project_) && F2D_MAKE_EITHER(advect_velocity, advect_velocity_) && F2D_MAKE_EITHER(correct_velocity, correct_velocity_) &&
@@ -224,6 +236,17 @@ void Solver::dispatch(Device& device, const ComPtr<ID3D11ComputeShader>& shader,
 	pass.groups_y = groups_y(out);
 	add_things(pass, step);
 	run(device, pass);
+	if (variant == 4) rest(device);
+}
+
+// GPUが終わるまで待つ
+void Solver::rest(Device& device) const {
+	D3D11_QUERY_DESC d{ D3D11_QUERY_EVENT, 0 };
+	ComPtr<ID3D11Query> query;
+	if (FAILED(device.device()->CreateQuery(&d, &query))) return;
+	device.context()->End(query.Get());
+	device.context()->Flush();
+	while (device.context()->GetData(query.Get(), nullptr, 0, 0) == S_FALSE) SwitchToThread();
 }
 
 // 升目の辺の、障害物でふさがれずに開いている割合を求める。障害物が動いていなければ、前の物を使う
@@ -285,7 +308,14 @@ void Solver::step_frame(Device& device, const FluidState& from, const FluidState
 		pass(correct_heat_, to.heat, flow, heat, heat_moved);
 		const Device::Texture& smoke_moved = left % 2 == 1 ? to.smoke : smoke_;	 // 交互に書き、最後を to にする
 		const Device::Texture& tint_moved = left % 2 == 1 ? to.tint : tint_;
-		dispatch(device, advect_smoke_, c, step, { flow.srv.Get(), smoke->srv.Get(), tint->srv.Get() }, smoke_moved, &tint_moved);
+		if (checking_) smoke_clock.begin(device);
+		if (variant == 3) {
+			dispatch(device, first_, c, step, { flow.srv.Get(), smoke->srv.Get() }, ways_);
+			dispatch(device, second_, c, step, { flow.srv.Get(), smoke->srv.Get(), ways_.srv.Get() }, smoke_moved);
+		} else {
+			dispatch(device, variant == 1 ? gis_ : variant == 2 ? noarray_ : advect_smoke_, c, step, { flow.srv.Get(), smoke->srv.Get(), tint->srv.Get() }, smoke_moved, &tint_moved);
+		}
+		if (checking_) smoke_clock.end(device);
 		smoke = &smoke_moved;
 		tint = &tint_moved;
 	}
