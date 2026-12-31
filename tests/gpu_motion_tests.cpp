@@ -135,6 +135,31 @@ void test_motion_wind(ID3D11Device* d3d) {
 	CHECK(std::abs((to.x - from.x) / seconds - 200.0) < 2.0 && std::abs(to.y - from.y) < 0.5 && std::abs(to.sum / from.sum - 0.985) < 0.02);  // 量は、小数の丸めで少し減る
 }
 
+// 風の中で上がる煙の縁が、くしの歯のようにならないか。隣り合う升目で行ったり来たりする流速が、流れの向きの変わり方に比べて小さいかを見る
+void test_motion_edge(ID3D11Device* d3d) {
+	Gpu gpu(d3d);
+	for (const double wind : { 400.0, 1000.0 }) {
+		Record r = small_record();
+		r.setup.width = 640;
+		r.setup.rate = 30;
+		calm(r).frames[0].wind = wind;
+		auto& s = r.frames[0].sources[0];
+		s.x = -250.0f, s.y = 60.0f, s.noise = 0.0f;
+		Simulation simulation;
+		const Pixels v = read(gpu.device, gpu.run(simulation, r, 40).state().velocity);
+		double rough = 0.0, all = 0.0;
+		for (UINT y = 0; y < v.height; y++)
+			for (UINT x = 3; x + 3 < v.width; x++) {
+				// 3升目までの細かい波だけを残す（なめらかな変わり方は、ほとんど消える）
+				const double wave = (v.at(x - 2, y, 1) - 4.0 * v.at(x - 1, y, 1) + 6.0 * v.at(x, y, 1) - 4.0 * v.at(x + 1, y, 1) + v.at(x + 2, y, 1)) / 16.0;
+				rough += wave * wave;
+				all += v.at(x, y, 1) * v.at(x, y, 1);
+			}
+		std::printf("風 %.0f px/秒の煙：細かい波は、縦の流れの %.3f%%\n", wind, std::sqrt(rough / all) * 100.0);
+		CHECK(std::sqrt(rough / all) < 0.004);  // 直す前は、400で9%、1000で0.6%
+	}
+}
+
 // 上の向き・重さ・止まる時間
 void test_motion_lift(ID3D11Device* d3d) {
 	Gpu gpu(d3d);

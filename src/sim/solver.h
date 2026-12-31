@@ -74,7 +74,7 @@ private:
 	void blur(Device& device, const ComPtr<ID3D11ComputeShader>& shader, const std::array<ComPtr<ID3D11Buffer>, 2>& constants, const Step& step, const Device::Texture& from, const Device::Texture& middle, const Device::Texture& to) const;
 	void solve_pressure(Device& device, const Step& step);
 	// out の全部の画素を計算する
-	void dispatch(Device& device, const ComPtr<ID3D11ComputeShader>& shader, ID3D11Buffer* constants, const Step& step, std::array<ID3D11ShaderResourceView*, 3> inputs, const Device::Texture& out,
+	void dispatch(Device& device, const ComPtr<ID3D11ComputeShader>& shader, const Step& step, std::array<ID3D11ShaderResourceView*, 3> inputs, const Device::Texture& out,
 				  const Device::Texture* out2 = nullptr, const Device::Texture* eddies = nullptr) const;
 
 	ID3D11Device* device_ = nullptr;  // どのデバイスの物か
@@ -104,7 +104,7 @@ private:
 		bool operator==(const Opened&) const = default;
 	};
 	std::optional<Opened> opened_;	// multigrid_ の open を作った障害物
-	ComPtr<ID3D11Buffer> step_constants_, last_constants_;	// 最後の1回だけ、1フレーム分を冷まして消す
+	ComPtr<ID3D11Buffer> step_constants_;
 	std::array<ComPtr<ID3D11Buffer>, 2> thicken_, spread_smoke_, spread_heat_;	// 粘りと、煙・熱の広がり（横と縦）。なければ空
 	std::vector<Step> steps_;
 	ComPtr<ID3D11ComputeShader> open_, flow_, emit_, force_, divergence_, project_, advect_velocity_, correct_velocity_, advect_heat_, correct_heat_, advect_smoke_, eddy_, blur_, blur_flow_;

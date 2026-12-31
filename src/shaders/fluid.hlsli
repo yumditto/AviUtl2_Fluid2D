@@ -93,5 +93,12 @@ float2 trace(Texture2D<float2> image, float2 p, float time) {
 	const float2 middle = inside(p + velocity_at(image, p) * (0.5 * k));
 	return inside(p + velocity_at(image, middle) * k);
 }
+// 同じことを、風と一緒に動く所から見て求める。流れの模様は風に乗って動くので、風が速いとき、止まった所から見た途中の位置では、
+// 模様の別の所を読んでしまう（細かい波が育って、煙の縁がくしの歯のようになった）
+float2 drift(Texture2D<float2> image, float2 p, float time) {
+	const float2 blown = wind * time / cell, from = time < 0.0 ? inside(p + blown) : p;
+	const float2 middle = inside(from + (velocity_at(image, from) * time / cell - blown) * 0.5);
+	return inside(from + velocity_at(image, middle) * time / cell - (time < 0.0 ? blown : 0.0));
+}
 
 #endif

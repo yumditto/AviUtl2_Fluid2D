@@ -9,7 +9,7 @@ namespace f2d {
 namespace {
 
 constexpr double kLongestStep = 1.0 / 120.0;  // 自動のときの、1回の時間の上限（秒）。1/60 では、速い流れの煙の縁に細かいギザギザが出た
-constexpr int kMostExtra = 2;				  // 発生源や障害物が速く動くとき、多くても何倍に分けるか
+constexpr int kMostExtra = 2;				  // 発生源や障害物や風が速いとき、多くても何倍に分けるか
 
 // 自動のとき、time 秒を何回に分けるか。59.94fps や 29.97fps を、60fps や 30fps と同じ数に分けるため、わずかな超えは見逃す
 int enough_for(double time) { return std::max(static_cast<int>(std::ceil(time / kLongestStep - 0.02)), 1); }
@@ -41,6 +41,9 @@ int needed_by(const ObstacleParams& o, double cell) {
 	return static_cast<int>(std::ceil(std::min(moved / (cell * 2.0), 1000.0)));
 }
 
+// 風は、1回に升目3つより大きく吹くと、発生源を通り過ぎるときの力が1回ごとの塊になる（発生源が速く動くときと同じ）
+int needed_by_wind(double wind, double time, double cell) { return static_cast<int>(std::ceil(std::min(std::abs(wind) * time / (cell * 3.0), 1000.0))); }
+
 } // namespace
 
 Stepping make_stepping(const SimSetup& p) {
@@ -59,7 +62,7 @@ Stepping make_stepping(const SimSetup& p, const FrameParams& frame) {
 	s.dt = s.flow_time / s.substeps;
 	if (p.substeps > 0) return s;
 	const int least = enough_for(s.flow_time), most = std::max(s.substeps, least) * kMostExtra;
-	int needed = least;
+	int needed = std::max(least, needed_by_wind(frame.wind, s.flow_time, p.cell));
 	for (const SourceParams& source : frame.sources) needed = std::max(needed, needed_by(source, p.cell));
 	for (const ObstacleParams& obstacle : frame.obstacles) needed = std::max(needed, needed_by(obstacle, p.cell));
 	s.substeps = std::min(needed, most);

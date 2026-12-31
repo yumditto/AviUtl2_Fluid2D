@@ -1142,7 +1142,7 @@ int main(int argc, char** argv) {
 				  { "layers", test_layers }, { "pictures", test_pictures },
 				  { "solid_pressure", test_solid_pressure }, { "solid_flow", test_solid_flow }, { "solid_move", test_solid_move },
 				  { "solid_layer", test_solid_layer }, { "solid_order", test_solid_order }, { "solid_extreme", test_solid_extreme },
-				  { "motion_wind", test_motion_wind }, { "motion_lift", test_motion_lift }, { "motion_decay", test_motion_decay }, { "motion_eddies", test_motion_eddies }, { "motion_speed", test_motion_speed },
+				  { "motion_wind", test_motion_wind }, { "motion_edge", test_motion_edge }, { "motion_lift", test_motion_lift }, { "motion_decay", test_motion_decay }, { "motion_eddies", test_motion_eddies }, { "motion_speed", test_motion_speed },
 				  { "motion_order", test_motion_order }, { "motion_order_solid", test_motion_order_solid }, { "motion_extreme", test_motion_extreme }, { "motion_long", test_motion_long }, { "motion_tunnel", test_motion_tunnel } };
 	for (const auto& t : tests)
 		if (argc < 2 || std::any_of(argv + 1, argv + argc, [&](const char* a) { return std::strcmp(a, t.name) == 0; })) t.run(device.Get());

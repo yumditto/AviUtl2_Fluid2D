@@ -11,7 +11,7 @@ RWTexture2D<float2> result : register(u0);
 // p は辺の真ん中、v はそこの流速
 float2 pushed(float2 p, float2 v) {
 	for (uint k = 0; k < 4; k++) {
-		const float mask = mask_at(k, p, size);
+		const float mask = emitted_at(k, p, size, v * dt).a;  // 前の回からここまで流れてきた跡にも出す（熱と同じ）
 		if (mask <= 0.0) continue;
 		const float2 push = source_push(sources[k], to_screen(p));
 		const float speed = length(push);

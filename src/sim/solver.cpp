@@ -173,12 +173,11 @@ bool Solver::use(Device& device, const SimSetup& setup, const FrameParams& p, in
 	c.size = f(grid_.cell);
 	c.dt = f(stepping_.dt);
 	std::copy_n(wind_of(p).begin(), 2, c.wind);
-	c.heat_keep = c.smoke_keep = c.flow_keep = 1.0f;
+	// 1回ごとに少しずつ冷まして消す。フレームの終わりにまとめると、速い流れの中で、フレームごとの縞になる
+	c.heat_keep = f(keep_ratio(p.cooling, stepping_.dt));
+	c.smoke_keep = f(keep_ratio(p.fade, stepping_.dt));
+	c.flow_keep = f(keep_ratio(p.damping, stepping_.dt));
 	if (!constants(c, step_constants_)) return false;
-	c.heat_keep = f(keep_ratio(p.cooling, stepping_.flow_time));
-	c.smoke_keep = f(keep_ratio(p.fade, stepping_.flow_time));
-	c.flow_keep = f(keep_ratio(p.damping, stepping_.flow_time));
-	if (!constants(c, last_constants_)) return false;
 	stirred_ = p.swirl > 0.0 || p.turbulence > 0.0;
 	// 粘りは1回ごとに、煙と熱の広がりは1フレームに1度だけ効かせる
 	const auto widen = [&](double strength, double time, double x, double y, std::array<ComPtr<ID3D11Buffer>, 2>& out) {
@@ -216,7 +215,7 @@ bool Solver::use(Device& device, const SimSetup& setup, const FrameParams& p, in
 }
 
 void Solver::add_things(Dispatch& pass, const Step& step) const {
-	pass.constants[0] = pass.constants[0] ? pass.constants[0] : step_constants_.Get();
+	pass.constants[0] = step_constants_.Get();
 	pass.constants[1] = step.source_constants.Get();
 	pass.constants[2] = pass.constants[2] ? pass.constants[2] : step.motion_constants.Get();
 	for (size_t k = 0; used_ && k < kMaxSources; k++)
@@ -228,11 +227,10 @@ void Solver::add_things(Dispatch& pass, const Step& step) const {
 		if (used_->shapes[k]) pass.shapes[k] = shapes_[k].view();
 }
 
-void Solver::dispatch(Device& device, const ComPtr<ID3D11ComputeShader>& shader, ID3D11Buffer* constants, const Step& step, std::array<ID3D11ShaderResourceView*, 3> inputs, const Device::Texture& out,
+void Solver::dispatch(Device& device, const ComPtr<ID3D11ComputeShader>& shader, const Step& step, std::array<ID3D11ShaderResourceView*, 3> inputs, const Device::Texture& out,
 					  const Device::Texture* out2, const Device::Texture* eddies) const {
 	Dispatch pass;
 	pass.shader = shader.Get();
-	pass.constants[0] = constants;
 	std::copy(inputs.begin(), inputs.end(), pass.inputs.begin());
 	pass.output = out.uav.Get();
 	pass.output2 = out2 ? out2->uav.Get() : nullptr;
@@ -277,14 +275,14 @@ void Solver::blur(Device& device, const ComPtr<ID3D11ComputeShader>& shader, con
 
 void Solver::add_forces(Device& device, const Device::Texture& velocity, const Device::Texture& heat, const Device::Texture& smoke, const Step& step) {
 	open_faces(device, step);
-	if (stirred_) dispatch(device, eddy_, nullptr, step, { velocity.srv.Get() }, eddies_);
-	dispatch(device, emit_, nullptr, step, { heat.srv.Get() }, heat_[0]);
-	dispatch(device, force_, nullptr, step, { velocity.srv.Get(), heat_[0].srv.Get(), smoke.srv.Get() }, velocity_[0], nullptr, &eddies_);
+	if (stirred_) dispatch(device, eddy_, step, { velocity.srv.Get() }, eddies_);
+	dispatch(device, emit_, step, { heat.srv.Get(), velocity.srv.Get() }, heat_[0]);
+	dispatch(device, force_, step, { velocity.srv.Get(), heat_[0].srv.Get(), smoke.srv.Get() }, velocity_[0], nullptr, &eddies_);
 	if (thicken_[0]) blur(device, blur_flow_, thicken_, step, velocity_[0], velocity_[1], velocity_[0]);
 }
 
 void Solver::solve_pressure(Device& device, const Step& step) {
-	dispatch(device, divergence_, nullptr, step, { velocity_[0].srv.Get() }, multigrid_.right());
+	dispatch(device, divergence_, step, { velocity_[0].srv.Get() }, multigrid_.right());
 	multigrid_.solve(device);
 }
 
@@ -322,9 +320,8 @@ void Solver::step_frame(Device& device, const FluidState& from, const FluidState
 		tint = odd ? &tint_ : &to.tint;
 	}
 	for (int left = stepping_.substeps; left > 0; left--) {	 // 残りの回数
-		ID3D11Buffer* const c = left == 1 ? last_constants_.Get() : step_constants_.Get();
 		const Step& step = steps_[static_cast<size_t>(stepping_.substeps - left)];
-		const auto pass = [&](const ComPtr<ID3D11ComputeShader>& shader, const Device::Texture& out, const auto&... in) { dispatch(device, shader, c, step, { in.srv.Get()... }, out); };
+		const auto pass = [&](const ComPtr<ID3D11ComputeShader>& shader, const Device::Texture& out, const auto&... in) { dispatch(device, shader, step, { in.srv.Get()... }, out); };
 		add_forces(device, *velocity, *heat_before, *smoke, step);
 		velocity = &to.velocity;
 		heat_before = &to.heat;
@@ -337,7 +334,7 @@ void Solver::step_frame(Device& device, const FluidState& from, const FluidState
 		pass(correct_heat_, to.heat, flow, heat, heat_moved);
 		const Device::Texture& smoke_moved = left % 2 == 1 ? to.smoke : smoke_;	 // 交互に書き、最後を to にする
 		const Device::Texture& tint_moved = left % 2 == 1 ? to.tint : tint_;
-		dispatch(device, advect_smoke_, c, step, { flow.srv.Get(), smoke->srv.Get(), tint->srv.Get() }, smoke_moved, &tint_moved);
+		dispatch(device, advect_smoke_, step, { flow.srv.Get(), smoke->srv.Get(), tint->srv.Get() }, smoke_moved, &tint_moved);
 		smoke = &smoke_moved;
 		tint = &tint_moved;
 	}

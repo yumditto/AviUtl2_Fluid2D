@@ -103,6 +103,7 @@ void check_order(ID3D11Device* d3d, const Record& params);
 
 // gpu_motion_tests.cpp
 void test_motion_wind(ID3D11Device* d3d);
+void test_motion_edge(ID3D11Device* d3d);
 void test_motion_lift(ID3D11Device* d3d);
 void test_motion_decay(ID3D11Device* d3d);
 void test_motion_eddies(ID3D11Device* d3d);

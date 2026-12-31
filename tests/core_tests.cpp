@@ -254,6 +254,13 @@ void test_motion() {
 	CHECK(make_stepping(setup, fast).substeps == 8);
 	fast.sources[0].kind = SourceKind::Edge;
 	CHECK(make_stepping(setup, fast).substeps == 4);
+	// 風が速いフレームも細かくする
+	fast.wind = 700.0;
+	CHECK(make_stepping(setup, fast).substeps == 4);
+	fast.wind = 1000.0;
+	CHECK(make_stepping(setup, fast).substeps == 6);
+	fast.wind = 5000.0;
+	CHECK(make_stepping(setup, fast).substeps == 8);
 	setup.substeps = 1;
 	fast.sources[0].kind = SourceKind::Point;
 	CHECK(make_stepping(setup, fast).substeps == 1);
