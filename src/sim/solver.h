@@ -7,6 +7,7 @@
 
 #include "core/emission.h"
 #include "core/grid.h"
+#include "core/motion.h"
 #include "core/obstacles.h"
 #include "core/params.h"
 #include "core/stepping.h"
@@ -26,7 +27,7 @@ struct FluidState {
 
 	explicit operator bool() const { return smoke.texture != nullptr; }
 	bool create(Device& device, const Grid& grid, std::wstring& error, Device::Place place = Device::Place::Vram);
-	void clear(Device& device) const;  // 何もない、止まった状態
+	void clear(Device& device, const std::array<float, 2>& wind = {}) const;  // 煙も熱もなく、風だけが吹いている状態
 	void copy_from(Device& device, const FluidState& other) const;
 	static size_t bytes(const Grid& grid);	// 1フレーム分の大きさ
 };
@@ -61,21 +62,26 @@ public:
 private:
 	// 1フレームの中の、1回分の発生源と障害物
 	struct Step {
-		ComPtr<ID3D11Buffer> source_constants, solid_constants;
+		ComPtr<ID3D11Buffer> source_constants, solid_constants, motion_constants;
 		Solids solids;
 	};
 	bool prepare(Device& device, const Grid& grid, std::wstring& error);
 	void add_things(Dispatch& pass, const Step& step) const;
 	void open_faces(Device& device, const Step& step);
-	void add_forces(Device& device, const FluidState& state, const Step& step);
+	// velocity・heat・smoke から、力を足した流れ（velocity_[0]）と、発生源の熱を足した熱（heat_[0]）を作る
+	void add_forces(Device& device, const Device::Texture& velocity, const Device::Texture& heat, const Device::Texture& smoke, const Step& step);
+	// from を縦と横に広げて to に書く。middle は途中の入れ物
+	void blur(Device& device, const ComPtr<ID3D11ComputeShader>& shader, const std::array<ComPtr<ID3D11Buffer>, 2>& constants, const Step& step, const Device::Texture& from, const Device::Texture& middle, const Device::Texture& to) const;
 	void solve_pressure(Device& device, const Step& step);
 	// out の全部の画素を計算する
 	void dispatch(Device& device, const ComPtr<ID3D11ComputeShader>& shader, ID3D11Buffer* constants, const Step& step, std::array<ID3D11ShaderResourceView*, 3> inputs, const Device::Texture& out,
-				  const Device::Texture* out2 = nullptr) const;
+				  const Device::Texture* out2 = nullptr, const Device::Texture* eddies = nullptr) const;
 
 	ID3D11Device* device_ = nullptr;  // どのデバイスの物か
 	Grid grid_;
 	Stepping stepping_;
+	bool still_ = false;	 // 「速さ」が0で、前のフレームのまま止まっているか
+	bool stirred_ = false;	 // 渦か乱れがあるか
 	struct Used {
 		SimSetup setup;
 		FrameParams params;
@@ -89,6 +95,7 @@ private:
 	Multigrid multigrid_;
 	Device::Texture velocity_[2], heat_[2], smoke_, tint_;	// 計算の途中
 	Device::Texture spread_;  // 障害物の中まで広げた流れ（障害物があるときだけ）
+	Device::Texture eddies_;  // 升目の角ごとの、回る速さと乱流の模様
 	std::array<Stamp, kMaxSources> stamps_;
 	std::array<Shape, kMaxObstacles> shapes_;
 	struct Opened {
@@ -98,8 +105,9 @@ private:
 	};
 	std::optional<Opened> opened_;	// multigrid_ の open を作った障害物
 	ComPtr<ID3D11Buffer> step_constants_, last_constants_;	// 最後の1回だけ、1フレーム分を冷まして消す
+	std::array<ComPtr<ID3D11Buffer>, 2> thicken_, spread_smoke_, spread_heat_;	// 粘りと、煙・熱の広がり（横と縦）。なければ空
 	std::vector<Step> steps_;
-	ComPtr<ID3D11ComputeShader> open_, flow_, emit_, force_, divergence_, project_, advect_velocity_, correct_velocity_, advect_heat_, correct_heat_, advect_smoke_;
+	ComPtr<ID3D11ComputeShader> open_, flow_, emit_, force_, divergence_, project_, advect_velocity_, correct_velocity_, advect_heat_, correct_heat_, advect_smoke_, eddy_, blur_, blur_flow_;
 };
 
 } // namespace f2d::sim

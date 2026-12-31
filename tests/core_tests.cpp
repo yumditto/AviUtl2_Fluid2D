@@ -11,6 +11,7 @@
 #include "core/emission.h"
 #include "core/grid.h"
 #include "core/half.h"
+#include "core/motion.h"
 #include "core/obstacles.h"
 #include "core/past.h"
 #include "core/placement.h"
@@ -344,6 +345,91 @@ void test_stepping() {
 	CHECK(std::abs(keep_ratio(2.0, 2.0) - 0.01) < 1e-12 && std::abs(keep_ratio(2.0, 1.0) - 0.1) < 1e-12);
 }
 
+// 流れの時計：「速さ」と、乱流の「変化」
+void test_clocks() {
+	using namespace f2d;
+	Record r;
+	r.setup.rate = 30;
+	r.frames.resize(20);
+	r.link_motion();
+	r.shorten();
+	CHECK(r.frames.size() == 1 && r.frames[0].clock == 0.0 && r.frames[0].turb_clock == 0.0 && !drifts(r.frames[0]));  // 100%なら、1フレーム分で足りる
+	r.frames.resize(20, r.frames[0]);
+	for (size_t i = 0; i < 20; i++) {
+		r.frames[i].speed = i < 10 ? 0.5 : 1.0;
+		r.frames[i].turb_change = 2.0;
+	}
+	CHECK(drifts(r.frames[0]));
+	r.link_motion();
+	const double time = 1.0 / 30.0;
+	CHECK(r.frames[0].speed == 1.0 && r.frames[0].clock == 0.0);  // 始まりのフレームまでは、いつも100%
+	CHECK(std::abs(r.frames[9].clock + 4.5 * time) < 1e-12 && std::abs(r.frames[19].clock + 4.5 * time) < 1e-12);
+	CHECK(std::abs(r.frames[9].turb_clock) < 1e-12 && std::abs(r.frames[19].turb_clock - 10.0 * time) < 1e-12);
+	const Record once = r;
+	r.link_motion();
+	CHECK(first_change(once, r) == kNoChange);	 // 2回呼んでも同じ
+	// 1回ごとの乱流の時計は、フレームをまたいで同じ間隔で進む
+	const Grid g = make_grid(r.setup);
+	std::vector<double> clock;
+	for (int i = 5; i < 8; i++)
+		for (int step = 0; step < make_stepping(r.setup, r.at(i)).substeps; step++) clock.push_back(make_motion(r.setup, g, r.at(i), i, step).time);
+	bool even = clock.size() == 6;	// 速さが半分なので、1フレームを4回でなく2回に分ける
+	for (size_t i = 1; i < clock.size(); i++) even = even && std::abs(clock[i] - clock[i - 1] - time * 0.5) < 1e-6;
+	CHECK(even);
+
+	// 効かない値は、初期値にそろえる。変えても計算し直さない
+	FrameParams p;
+	p.turbulence = p.wind = p.buoyancy = 0.0;
+	p.turb_size = 10.0, p.turb_seed = 5.0, p.wind_direction = 40.0, p.up = 0.0, p.turb_inside = false;
+	settle(p, false);
+	FrameParams plain;
+	plain.turbulence = plain.wind = plain.buoyancy = 0.0;
+	CHECK(p == plain);
+
+	// 風の変わった分
+	Record w;
+	w.frames.resize(3);
+	w.frames[1].wind = w.frames[2].wind = 100.0;
+	w.frames[2].wind_direction = 90.0;
+	w.link_motion();
+	CHECK(w.frames[0].gust_x == 0.0 && w.frames[1].gust_x == 100.0 && std::abs(w.frames[2].gust_x + 100.0) < 1e-3 && std::abs(w.frames[2].gust_y - 100.0) < 1e-3);
+	CHECK(make_motion(w.setup, g, w.at(1), 1, 0).gust_x == 100.0f && make_motion(w.setup, g, w.at(1), 1, 1).gust_x == 0.0f);
+
+	// 速いほど細かく分け、遅ければ粗くする。決めた数なら、そのまま
+	SimSetup setup;
+	setup.rate = 30;
+	FrameParams f;
+	const auto steps = [&](double speed) {
+		f.speed = speed;
+		return make_stepping(setup, f).substeps;
+	};
+	CHECK(steps(1.0) == 4 && steps(4.0) == 16 && steps(0.5) == 2 && steps(0.01) == 1 && steps(0.0) == 1);
+	f.sources[0].dx = 1e9f;
+	CHECK(steps(1.0) == 8 && steps(0.25) == 8 && steps(4.0) == 32);
+	setup.substeps = 3;
+	CHECK(steps(4.0) == 3 && std::abs(make_stepping(setup, f).dt - 4.0 / 90.0) < 1e-12);
+}
+
+// 広げるときに混ぜる割合
+void test_blur() {
+	using namespace f2d;
+	for (const double spread : { 1e-6, 0.01, 0.5, 4.0, 60.0, 300.0 }) {
+		const Blur b = make_blur(spread * 0.5, 1.0, 1.0, false);
+		double sum = b.weights[0], wide = 0.0;
+		bool falling = true;
+		for (int n = 1; n <= b.radius; n++) {
+			const double w = b.weights[static_cast<size_t>(n)];
+			sum += 2.0 * w;
+			wide += 2.0 * w * n * n;
+			falling = falling && w >= 0.0 && w <= b.weights[static_cast<size_t>(n) - 1];
+		}
+		CHECK(std::abs(sum - 1.0) < 1e-5 && std::abs(wide - spread) < spread * 0.01 + 2e-5 && falling && b.way_x == 1 && b.way_y == 0);
+	}
+	// とても強くても、足りる分だけにする
+	const Blur most = make_blur(1e9, 1.0, 0.5, true);
+	CHECK(most.radius == Blur::kMost && most.way_y == 1 && std::isfinite(most.weights[0]) && most.weights[0] > 0.0f);
+}
+
 void test_half() {
 	using f2d::half_to_float;
 	CHECK(half_to_float(0x0000) == 0.0f);
@@ -555,6 +641,8 @@ int main() {
 	test_motion();
 	test_obstacles();
 	test_stepping();
+	test_clocks();
+	test_blur();
 	test_half();
 	std::printf("%d 件成功、%d 件失敗\n", g_passed, g_failed);
 	return g_failed == 0 ? 0 : 1;

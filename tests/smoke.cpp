@@ -464,7 +464,9 @@ int clear_cache() {
 	const size_t at = g_log.back().find(key);
 	check(at != std::string::npos, "キャッシュを消すボタンのログ");
 	check(g_log.back().find("違った数 0") != std::string::npos, "計算し直しても同じ結果");
-	return at == std::string::npos ? 0 : std::atoi(g_log.back().c_str() + at + key.size());
+	const int computed = at == std::string::npos ? 0 : std::atoi(g_log.back().c_str() + at + key.size());
+	check((computed > 0) == (g_log.back().find("計算の時間は平均") != std::string::npos), "「キャッシュを消す」のログに、計算の時間も出す");
+	return computed;
 }
 
 // 移動と中間点を付けた項目
@@ -671,6 +673,10 @@ void use_layer(bool on) {
 	item<FILTER_ITEM_SELECT>(0, L"発生源1::種類")->value = on ? 5 : 0;
 	item<FILTER_ITEM_TRACK>(0, L"発生源1::レイヤー")->value = kLayer + 1;
 	item<FILTER_ITEM_TRACK>(0, L"発生源1::ぼかし")->value = on ? 4.0 : 20.0;
+	// 煙を、出た所の近くに残す（位置を画素で見るため）
+	item<FILTER_ITEM_TRACK>(0, L"上がる力")->value = on ? 50.0 : 100.0;
+	item<FILTER_ITEM_TRACK>(0, L"渦")->value = on ? 0.0 : 20.0;
+	item<FILTER_ITEM_TRACK>(0, L"乱れ")->value = on ? 0.0 : 15.0;
 }
 
 void test_layers(void* fluid) {
@@ -841,6 +847,74 @@ void test_obstacles(void* fluid) {
 	select(L"障害物::数", 0);
 	g_objects.clear();
 	check(finish(kFrame, fluid) == plain, "数を0に戻せば、元の絵");
+	preroll->value = before_preroll;
+}
+
+// 渦・乱れ・風・重さ・粘り・速さなど
+void test_motion(void* fluid) {
+	constexpr int kFrame = kStart + 20;
+	const auto track = [](const wchar_t* name) { return item<FILTER_ITEM_TRACK>(0, name); };
+	FILTER_ITEM_TRACK* const preroll = track(L"始まる前");
+	const double before_preroll = std::exchange(preroll->value, 0.2);  // 速く終わるように
+	const auto plain = finish(kFrame, fluid);
+	const auto computed = [] { return clear_cache(); };	 // ここまでに計算した数
+
+	// どの項目も絵を変え、戻すと元の絵になる
+	const std::pair<const wchar_t*, double> changes[] = { { L"渦", 80.0 }, { L"乱れ", 60.0 }, { L"速さ", 50.0 }, { L"動き::上の向き", 0.0 }, { L"動き::重さ", 80.0 }, { L"動き::風", 200.0 },
+														  { L"動き::粘り", 50.0 }, { L"動き::広がり", 40.0 }, { L"動き::止まる時間", 0.5 }, { L"乱流::大きさ", 40.0 }, { L"乱流::変化", 500.0 },
+														  { L"乱流::細かさ", 1.0 }, { L"乱流::シード", 7.0 } };
+	for (const auto& [name, value] : changes) {
+		const double usual = std::exchange(track(name)->value, value);
+		check(finish(kFrame, fluid) != plain, "項目で絵が変わる：" + narrow(name));
+		track(name)->value = usual;
+	}
+	auto* const inside = item<FILTER_ITEM_CHECK>(0, L"乱流::煙の中だけ");
+	inside->value = false;
+	check(finish(kFrame, fluid) != plain, "「煙の中だけ」で絵が変わる");
+	inside->value = true;
+	check(finish(kFrame, fluid) == plain, "戻せば元の絵");
+
+	// 効かない項目では計算し直さない
+	const double usual = std::exchange(track(L"乱れ")->value, 0.0);
+	const auto calm = finish(kFrame, fluid);
+	const int before = computed();
+	finish(kFrame, fluid);
+	track(L"乱流::大きさ")->value = 50.0;
+	track(L"乱流::シード")->value = 3.0;
+	track(L"動き::風の向き")->value = 90.0;
+	check(finish(kFrame, fluid) == calm && computed() - before == 12 + 20, "乱れと風が0なら、その細かい項目では計算し直さない");
+	track(L"乱流::大きさ")->value = 200.0;
+	track(L"乱流::シード")->value = 0.0;
+	track(L"動き::風の向き")->value = 0.0;
+	track(L"乱れ")->value = usual;
+
+	// 始まりのフレームは、速さを変えても同じ。0なら、その絵のまま止まる
+	const auto start = finish(kStart, fluid);
+	track(L"速さ")->value = 0.0;
+	check(finish(kFrame, fluid) == start && start != plain, "速さが0なら、始まりの絵のまま");
+	track(L"速さ")->value = 50.0;
+	const auto slow = finish(kFrame, fluid);
+	check(slow == in_order(kFrame) && finish(kStart, fluid) == start && finish(kFrame, fluid) == slow, "速さ50%でも、順に描いたのと同じ");
+	track(L"速さ")->value = 100.0;
+
+	// 中間点で変える。途中で止めて、また動かす
+	g_moves[L"速さ"] = { { kStart, 100.0 }, { kStart + 10, 0.0 }, { kEnd, 100.0 } };
+	g_moves[L"乱れ"] = { { kStart, 0.0 }, { kStart + 10, 50.0 }, { kEnd, 0.0 } };
+	g_moves[L"乱流::変化"] = { { kStart, 0.0 }, { kEnd, 300.0 } };
+	g_moves[L"動き::風"] = { { kStart, 0.0 }, { kEnd, 500.0 } };
+	const auto moving = finish(kFrame, fluid);
+	check(moving != plain && moving == in_order(kFrame) && moving == finish(kFrame, fluid), "移動で変えても、順に描いたのと同じ");
+	g_track_reads = 0;
+	finish(kFrame, fluid);
+	check(g_track_reads < 17 * 4 + 40, "変わっていないときに読む数：" + std::to_string(g_track_reads));
+	const int all = computed();
+	finish(kFrame, fluid);
+	g_moves[L"動き::風"] = { { kStart, 0.0 }, { kStart + 10, 0.0 }, { kEnd, 500.0 } };
+	const auto later = finish(kFrame, fluid);
+	check(later != moving && computed() - all > 12 + 20 + 9, "移動を変えると計算し直す");
+	g_moves.clear();
+	for (const auto& [name, value] : { std::pair(L"速さ", 100.0), std::pair(L"乱れ", usual), std::pair(L"乱流::変化", 100.0), std::pair(L"動き::風", 0.0) }) track(name)->value = value;
+	check(finish(kFrame, fluid) == plain, "移動をやめれば元の絵");
 	preroll->value = before_preroll;
 }
 
@@ -1267,6 +1341,7 @@ bool run(const wchar_t* path, const std::wstring& name) {
 	test(L"wait", test_wait, EDIT_HANDLE::EDIT_STATE_EDIT);
 	test(L"layers", test_layers, EDIT_HANDLE::EDIT_STATE_EDIT);
 	test(L"obstacles", test_obstacles, EDIT_HANDLE::EDIT_STATE_EDIT);
+	test(L"motion", test_motion, EDIT_HANDLE::EDIT_STATE_EDIT);
 	test(L"remade", test_remade, EDIT_HANDLE::EDIT_STATE_EDIT);
 	test(L"copied", test_copied, EDIT_HANDLE::EDIT_STATE_EDIT);
 	test(L"groups", test_groups, EDIT_HANDLE::EDIT_STATE_EDIT);

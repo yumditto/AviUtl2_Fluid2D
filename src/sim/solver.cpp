@@ -15,12 +15,16 @@
 #include "shaders/advect_tint_solid_cs.h"
 #include "shaders/advect_velocity_cs.h"
 #include "shaders/advect_velocity_solid_cs.h"
+#include "shaders/blur_cs.h"
+#include "shaders/blur_flow_cs.h"
+#include "shaders/blur_solid_cs.h"
 #include "shaders/correct_heat_cs.h"
 #include "shaders/correct_heat_solid_cs.h"
 #include "shaders/correct_velocity_cs.h"
 #include "shaders/correct_velocity_solid_cs.h"
 #include "shaders/divergence_cs.h"
 #include "shaders/divergence_solid_cs.h"
+#include "shaders/eddy_cs.h"
 #include "shaders/emit_cs.h"
 #include "shaders/force_cs.h"
 #include "shaders/force_solid_cs.h"
@@ -33,9 +37,6 @@ namespace f2d::sim {
 
 namespace {
 
-// 上がる力100%・熱100%のときの加速（px/秒²）。1920×1080の初期値で、約3秒で画面の上に届く
-constexpr double kBuoyancy = 2500.0;
-
 // fluid.hlsli の Step と同じ並び
 struct StepConstants {
 	int32_t cells[2];
@@ -45,9 +46,11 @@ struct StepConstants {
 	Border low[2], high[2];
 	float slope[2];
 	float size, dt;
-	float buoyancy, heat_keep, smoke_keep, unused;
+	float wind[2];
+	float heat_keep, smoke_keep, flow_keep;
+	float unused[3];
 };
-static_assert(sizeof(StepConstants) == 80);
+static_assert(sizeof(StepConstants) == 96);
 
 UINT groups_x(const Device::Texture& t) { return groups_of(t.width); }
 UINT groups_y(const Device::Texture& t) { return groups_of(t.height); }
@@ -84,9 +87,9 @@ size_t FluidState::bytes(const Grid& g) {
 	return area(g.nx + 1, g.ny + 1) * 8 + area(g.nx, g.ny) * 4 + area(g.smoke_x, g.smoke_y) * (g.tint ? 16 : 8);
 }
 
-void FluidState::clear(Device& device) const {
-	const float zero[4] = {};
-	device.context()->ClearUnorderedAccessViewFloat(velocity.uav.Get(), zero);
+void FluidState::clear(Device& device, const std::array<float, 2>& wind) const {
+	const float zero[4] = {}, flow[4] = { wind[0], wind[1] };
+	device.context()->ClearUnorderedAccessViewFloat(velocity.uav.Get(), flow);
 	device.context()->ClearUnorderedAccessViewFloat(heat.uav.Get(), zero);
 	device.context()->ClearUnorderedAccessViewFloat(smoke.uav.Get(), zero);
 	if (tint.uav) device.context()->ClearUnorderedAccessViewFloat(tint.uav.Get(), zero);
@@ -109,13 +112,13 @@ bool Solver::prepare(Device& device, const Grid& grid, std::wstring& error) {
 		if (!create_velocity(device, grid, t, error)) return false;
 	for (auto& t : heat_)
 		if (!create_heat(device, grid, t, error)) return false;
-	if (!create_smoke(device, grid, smoke_, error) || (grid.tint && !create_smoke(device, grid, tint_, error)) || (grid.solid && !create_velocity(device, grid, spread_, error))) return false;
+	if (!create_velocity(device, grid, eddies_, error) || !create_smoke(device, grid, smoke_, error) || (grid.tint && !create_smoke(device, grid, tint_, error)) || (grid.solid && !create_velocity(device, grid, spread_, error))) return false;
 	if (!multigrid_.prepare(device, grid, error)) return false;
 	grid_ = grid;
 #define F2D_MAKE(name, out) device.create_compute(name, sizeof(name), out, error)
 	// 障害物があるときは、障害物を見る方を使う
 #define F2D_MAKE_EITHER(name, out) (grid.solid ? F2D_MAKE(g_##name##_solid_cs, out) : F2D_MAKE(g_##name##_cs, out))
-	return F2D_MAKE(g_emit_cs, emit_) && (!grid.solid || (F2D_MAKE(g_solid_open_cs, open_) && F2D_MAKE(g_solid_flow_cs, flow_))) && F2D_MAKE_EITHER(force, force_) && F2D_MAKE_EITHER(divergence, divergence_) &&
+	return F2D_MAKE(g_emit_cs, emit_) && F2D_MAKE(g_eddy_cs, eddy_) && F2D_MAKE(g_blur_flow_cs, blur_flow_) && F2D_MAKE_EITHER(blur, blur_) && (!grid.solid || (F2D_MAKE(g_solid_open_cs, open_) && F2D_MAKE(g_solid_flow_cs, flow_))) && F2D_MAKE_EITHER(force, force_) && F2D_MAKE_EITHER(divergence, divergence_) &&
 		   F2D_MAKE_EITHER(project, project_) && F2D_MAKE_EITHER(advect_velocity, advect_velocity_) && F2D_MAKE_EITHER(correct_velocity, correct_velocity_) &&
 		   F2D_MAKE_EITHER(advect_heat, advect_heat_) && F2D_MAKE_EITHER(correct_heat, correct_heat_) &&
 		   (grid.tint ? F2D_MAKE_EITHER(advect_tint, advect_smoke_) : F2D_MAKE_EITHER(advect_smoke, advect_smoke_));
@@ -141,7 +144,10 @@ bool Solver::use(Device& device, const SimSetup& setup, const FrameParams& p, in
 	}
 	if (used_ == asked) return true;
 	used_.reset();
-	stepping_ = make_stepping(setup, p);
+	FrameParams moving = p;	 // 止まっていても、確認表示の圧力は、いつもの速さで求める
+	still_ = p.speed <= 0.0;
+	if (still_) moving.speed = 1.0;
+	stepping_ = make_stepping(setup, moving);
 	const auto f = [](double v) { return static_cast<float>(v); };
 	std::string bytes;	// 作った定数の全部
 	const auto constants = [&](const auto& data, ComPtr<ID3D11Buffer>& out) {
@@ -166,12 +172,21 @@ bool Solver::use(Device& device, const SimSetup& setup, const FrameParams& p, in
 	c.slope[1] = f(grid_.cell / grid_.cell_y);
 	c.size = f(grid_.cell);
 	c.dt = f(stepping_.dt);
-	c.buoyancy = f(p.buoyancy * kBuoyancy);
-	c.heat_keep = c.smoke_keep = 1.0f;
+	std::copy_n(wind_of(p).begin(), 2, c.wind);
+	c.heat_keep = c.smoke_keep = c.flow_keep = 1.0f;
 	if (!constants(c, step_constants_)) return false;
-	c.heat_keep = f(keep_ratio(p.cooling, stepping_.frame_time));
-	c.smoke_keep = f(keep_ratio(p.fade, stepping_.frame_time));
+	c.heat_keep = f(keep_ratio(p.cooling, stepping_.flow_time));
+	c.smoke_keep = f(keep_ratio(p.fade, stepping_.flow_time));
+	c.flow_keep = f(keep_ratio(p.damping, stepping_.flow_time));
 	if (!constants(c, last_constants_)) return false;
+	stirred_ = p.swirl > 0.0 || p.turbulence > 0.0;
+	// 粘りは1回ごとに、煙と熱の広がりは1フレームに1度だけ効かせる
+	const auto widen = [&](double strength, double time, double x, double y, std::array<ComPtr<ID3D11Buffer>, 2>& out) {
+		out = {};
+		return strength <= 0.0 || (constants(make_blur(strength, time, x, false), out[0]) && constants(make_blur(strength, time, y, true), out[1]));
+	};
+	if (!widen(viscosity_of(p), stepping_.dt, grid_.cell_x, grid_.cell_y, thicken_) || !widen(diffusion_of(p), stepping_.flow_time, grid_.texel_x, grid_.texel_y, spread_smoke_) ||
+		!widen(diffusion_of(p), stepping_.flow_time, grid_.cell_x, grid_.cell_y, spread_heat_)) return false;
 	LayerSizes layers;
 	for (size_t k = 0; k < kMaxSources; k++) {
 		if (!found[k]) continue;
@@ -190,9 +205,9 @@ bool Solver::use(Device& device, const SimSetup& setup, const FrameParams& p, in
 	steps_.resize(static_cast<size_t>(stepping_.substeps));
 	for (int i = 0; i < stepping_.substeps; i++) {
 		Step& step = steps_[static_cast<size_t>(i)];
-		const Emitters emitters = make_emitters(setup, grid_, p, frame, i, layers);
-		if (!constants(emitters, step.source_constants)) return false;
-		step.solids = make_solids(setup, grid_, p, i, shapes);
+		const Emitters emitters = make_emitters(setup, grid_, moving, frame, i, layers);
+		if (!constants(emitters, step.source_constants) || !constants(make_motion(setup, grid_, moving, frame, i), step.motion_constants)) return false;
+		step.solids = make_solids(setup, grid_, moving, i, shapes);
 		if (grid_.solid && !constants(step.solids, step.solid_constants)) return false;
 	}
 	values_ = hash_text(bytes);
@@ -203,6 +218,7 @@ bool Solver::use(Device& device, const SimSetup& setup, const FrameParams& p, in
 void Solver::add_things(Dispatch& pass, const Step& step) const {
 	pass.constants[0] = pass.constants[0] ? pass.constants[0] : step_constants_.Get();
 	pass.constants[1] = step.source_constants.Get();
+	pass.constants[2] = pass.constants[2] ? pass.constants[2] : step.motion_constants.Get();
 	for (size_t k = 0; used_ && k < kMaxSources; k++)
 		if (used_->pictures[k]) pass.pictures[k] = stamps_[k].view();
 	if (!grid_.solid) return;
@@ -213,13 +229,14 @@ void Solver::add_things(Dispatch& pass, const Step& step) const {
 }
 
 void Solver::dispatch(Device& device, const ComPtr<ID3D11ComputeShader>& shader, ID3D11Buffer* constants, const Step& step, std::array<ID3D11ShaderResourceView*, 3> inputs, const Device::Texture& out,
-					  const Device::Texture* out2) const {
+					  const Device::Texture* out2, const Device::Texture* eddies) const {
 	Dispatch pass;
 	pass.shader = shader.Get();
 	pass.constants[0] = constants;
 	std::copy(inputs.begin(), inputs.end(), pass.inputs.begin());
 	pass.output = out.uav.Get();
 	pass.output2 = out2 ? out2->uav.Get() : nullptr;
+	pass.eddies = eddies ? eddies->srv.Get() : nullptr;
 	pass.groups_x = groups_x(out);
 	pass.groups_y = groups_y(out);
 	add_things(pass, step);
@@ -242,11 +259,28 @@ void Solver::open_faces(Device& device, const Step& step) {
 	opened_ = asked;
 }
 
-// 発生源の熱と、上がる力・勢いを足す：state → heat_[0]、velocity_[0]
-void Solver::add_forces(Device& device, const FluidState& state, const Step& step) {
+void Solver::blur(Device& device, const ComPtr<ID3D11ComputeShader>& shader, const std::array<ComPtr<ID3D11Buffer>, 2>& constants, const Step& step, const Device::Texture& from, const Device::Texture& middle,
+				  const Device::Texture& to) const {
+	for (size_t i = 0; i < 2; i++) {
+		const Device::Texture& out = i == 0 ? middle : to;
+		Dispatch pass;
+		pass.shader = shader.Get();
+		pass.constants[2] = constants[i].Get();
+		pass.inputs[0] = (i == 0 ? from : middle).srv.Get();
+		pass.output = out.uav.Get();
+		pass.groups_x = groups_x(out);
+		pass.groups_y = groups_y(out);
+		add_things(pass, step);
+		run(device, pass);
+	}
+}
+
+void Solver::add_forces(Device& device, const Device::Texture& velocity, const Device::Texture& heat, const Device::Texture& smoke, const Step& step) {
 	open_faces(device, step);
-	dispatch(device, emit_, nullptr, step, { state.heat.srv.Get() }, heat_[0]);
-	dispatch(device, force_, nullptr, step, { state.velocity.srv.Get(), heat_[0].srv.Get() }, velocity_[0]);
+	if (stirred_) dispatch(device, eddy_, nullptr, step, { velocity.srv.Get() }, eddies_);
+	dispatch(device, emit_, nullptr, step, { heat.srv.Get() }, heat_[0]);
+	dispatch(device, force_, nullptr, step, { velocity.srv.Get(), heat_[0].srv.Get(), smoke.srv.Get() }, velocity_[0], nullptr, &eddies_);
+	if (thicken_[0]) blur(device, blur_flow_, thicken_, step, velocity_[0], velocity_[1], velocity_[0]);
 }
 
 void Solver::solve_pressure(Device& device, const Step& step) {
@@ -255,13 +289,13 @@ void Solver::solve_pressure(Device& device, const Step& step) {
 }
 
 const Device::Texture& Solver::next_pressure(Device& device, const FluidState& state) {
-	add_forces(device, state, steps_.back());
+	add_forces(device, state.velocity, state.heat, state.smoke, steps_.back());
 	solve_pressure(device, steps_.back());
 	return multigrid_.pressure();
 }
 
 const Device::Texture& Solver::forced(Device& device, const FluidState& state) {
-	add_forces(device, state, steps_.back());
+	add_forces(device, state.velocity, state.heat, state.smoke, steps_.back());
 	return velocity_[0];
 }
 
@@ -270,12 +304,30 @@ void Solver::step_frame(Device& device, const FluidState& from, const FluidState
 	const auto& [heat, heat_moved] = heat_;
 	const auto& flow = grid_.solid ? spread_ : projected;  // わき出しのない流れ
 	const auto& velocity_moved = forced;	 // 力を足した流速は、圧力を引いたら要らない
-	const Device::Texture *smoke = &from.smoke, *tint = &from.tint;
+	const Device::Texture *velocity = &from.velocity, *heat_before = &from.heat, *smoke = &from.smoke, *tint = &from.tint;
+	if (still_) {
+		to.copy_from(device, from);
+		return;
+	}
+	if (spread_smoke_[0]) {
+		// 下のくり返しの1回目が書かない方の画像に入れる
+		const bool odd = stepping_.substeps % 2 == 1;
+		const Step& step = steps_.front();
+		open_faces(device, step);
+		blur(device, blur_, spread_heat_, step, from.heat, heat, heat_moved);
+		blur(device, blur_, spread_smoke_, step, from.smoke, odd ? to.smoke : smoke_, odd ? smoke_ : to.smoke);
+		if (grid_.tint) blur(device, blur_, spread_smoke_, step, from.tint, odd ? to.tint : tint_, odd ? tint_ : to.tint);
+		heat_before = &heat_moved;
+		smoke = odd ? &smoke_ : &to.smoke;
+		tint = odd ? &tint_ : &to.tint;
+	}
 	for (int left = stepping_.substeps; left > 0; left--) {	 // 残りの回数
 		ID3D11Buffer* const c = left == 1 ? last_constants_.Get() : step_constants_.Get();
 		const Step& step = steps_[static_cast<size_t>(stepping_.substeps - left)];
 		const auto pass = [&](const ComPtr<ID3D11ComputeShader>& shader, const Device::Texture& out, const auto&... in) { dispatch(device, shader, c, step, { in.srv.Get()... }, out); };
-		add_forces(device, left == stepping_.substeps ? from : to, step);
+		add_forces(device, *velocity, *heat_before, *smoke, step);
+		velocity = &to.velocity;
+		heat_before = &to.heat;
 		solve_pressure(device, step);
 		pass(project_, projected, forced, multigrid_.pressure());
 		if (grid_.solid) pass(flow_, spread_, projected);

@@ -38,6 +38,7 @@ add_library(f2dcore STATIC
 	src/core/emission.cpp
 	src/core/grid.cpp
 	src/core/half.cpp
+	src/core/motion.cpp
 	src/core/obstacles.cpp
 	src/core/past.cpp
 	src/core/record.cpp
@@ -54,9 +55,11 @@ if(WIN32)
 		advect_smoke_cs
 		advect_tint_cs
 		advect_velocity_cs
+		blur_cs
 		correct_heat_cs
 		correct_velocity_cs
 		divergence_cs
+		eddy_cs
 		emit_cs
 		fingerprint_cs
 		force_cs
@@ -78,6 +81,7 @@ if(WIN32)
 		advect_smoke
 		advect_tint
 		advect_velocity
+		blur
 		correct_heat
 		correct_velocity
 		divergence
@@ -138,6 +142,7 @@ if(WIN32)
 		f2d_add_shader(${name} ${name})
 	endforeach()
 	f2d_add_shader(fingerprint_cs fingerprint_things_cs /D F2D_THINGS)
+	f2d_add_shader(blur_cs blur_flow_cs /D F2D_FLOW)
 	foreach(name ${F2D_SOLID_SHADERS})
 		set(options)
 		if(name MATCHES "^advect_(smoke|tint)$")

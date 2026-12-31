@@ -2,6 +2,7 @@
 #ifndef SOURCES_HLSLI
 #define SOURCES_HLSLI
 #include "fluid.hlsli"
+#include "noise.hlsli"
 
 // core/emission.h の Emitter と同じ並び。位置は画面の左上からの px
 struct Source {
@@ -26,25 +27,6 @@ Texture2D<float4> picture2 : register(t6);
 Texture2D<float4> picture3 : register(t7);
 
 static const int kPoint = 1, kLine = 2, kRing = 3, kBox = 4, kEdge = 5, kLayer = 6;
-
-// 0〜1 のでたらめな数
-float random(uint3 p, uint seed) {
-	uint h = p.x * 0x8da6b343u + p.y * 0xd8163841u + p.z * 0xcb1ab31fu + seed * 0x9e3779b1u;
-	h = (h ^ (h >> 15)) * 0x2c1b3c6du;
-	h = (h ^ (h >> 12)) * 0x297a2d39u;
-	h ^= h >> 15;
-	return float(h >> 8) / 16777216.0;
-}
-// なめらかに変わる、0〜1 のでたらめな模様
-float smooth_noise(float3 p, uint seed) {
-	const float3 cell_of = floor(p), f = p - cell_of;
-	const float3 w = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-	const uint3 i = uint3(int3(cell_of));
-	float4 v[2];
-	for (uint z = 0; z < 2; z++)
-		v[z] = float4(random(i + uint3(0, 0, z), seed), random(i + uint3(1, 0, z), seed), random(i + uint3(0, 1, z), seed), random(i + uint3(1, 1, z), seed));
-	return lerp(blend(v[0], w.xy), blend(v[1], w.xy), w.z);
-}
 
 // 線分 a-b の、p にいちばん近い所（0〜1）
 float nearest(float2 p, float2 a, float2 b) {

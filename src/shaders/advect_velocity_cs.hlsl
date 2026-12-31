@@ -5,7 +5,7 @@ RWTexture2D<float2> result : register(u0);
 
 float carried(uint axis, float2 p) {
 	const float2 from = travel(velocity, p, -dt);
-	return velocity_axis(velocity, axis, from) * still_outside(from);
+	return or_wind(axis, velocity_axis(velocity, axis, from), from).x;
 }
 
 [numthreads(8, 8, 1)]

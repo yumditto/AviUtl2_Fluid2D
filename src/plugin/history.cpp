@@ -60,9 +60,17 @@ Border border(int choice) { return choice == ui::kBorderWall ? Border::Wall : ch
 // 使っていない項目（隠れている物）は初期値のままにするので、変えても計算し直さない
 std::vector<Track> used_tracks(FrameParams& base, const OBJECT_INFO& object) {
 	const auto& ui = ui::fluid();
-	std::vector<Track> list = { { ui.buoyancy, 100.0, &FrameParams::buoyancy }, { ui.cooling, 1.0, &FrameParams::cooling }, { ui.fade, 1.0, &FrameParams::fade } };
+	using F = FrameParams;
+	std::vector<Track> list = {
+		{ ui.buoyancy, 100.0, &F::buoyancy }, { ui.swirl, 100.0, &F::swirl },				{ ui.turbulence, 100.0, &F::turbulence }, { ui.fade, 1.0, &F::fade },
+		{ ui.speed, 100.0, &F::speed },		  { ui.up_direction, 1.0, &F::up },				{ ui.weight, 100.0, &F::weight },		  { ui.wind, 1.0, &F::wind },
+		{ ui.wind_direction, 1.0, &F::wind_direction }, { ui.viscosity, 100.0, &F::viscosity }, { ui.diffusion, 100.0, &F::diffusion }, { ui.cooling, 1.0, &F::cooling },
+		{ ui.damping, 1.0, &F::damping },	  { ui.turb_size, 1.0, &F::turb_size },			{ ui.turb_change, 100.0, &F::turb_change }, { ui.turb_detail, 1.0, &F::turb_detail },
+		{ ui.turb_seed, 1.0, &F::turb_seed },
+	};
 	base = {};
 	base.sources = {};
+	base.turb_inside = ui.turb_inside->value;
 	for (int k = 0; k < std::min(ui.source_count->value, kMaxSources); k++) {
 		const auto& items = ui.source[k];
 		SourceParams& s = base.sources[static_cast<size_t>(k)];
@@ -220,7 +228,7 @@ std::shared_ptr<const Record> History::read(const FILTER_PROC_VIDEO& video, bool
 	FrameParams base;
 	const std::vector<Track> tracks = used_tracks(base, *video.object);
 	setup.solid = std::any_of(base.obstacles.begin(), base.obstacles.end(), [](const ObstacleParams& o) { return o.kind != ObstacleKind::None; });
-	std::string text = reader.sections();
+	std::string text = reader.sections() + (base.turb_inside ? "|in" : "|all");
 	for (const auto& source : base.sources)
 		text += "|" + std::to_string(static_cast<int>(source.kind)) + "," + std::to_string(static_cast<int>(source.edge)) + "," + std::to_string(static_cast<int>(source.timing));
 	for (const auto& obstacle : base.obstacles) text += "|" + std::to_string(static_cast<int>(obstacle.kind)) + (obstacle.invert ? "!" : "");
@@ -245,6 +253,7 @@ std::shared_ptr<const Record> History::read(const FILTER_PROC_VIDEO& video, bool
 		const auto same = [&](int frame) {
 			FrameParams p = record_->at(frame);
 			for (const Track* t : moving) put(*t, frame, p);
+			settle(p, frame == 0);
 			return p == record_->at(frame);
 		};
 		bool unchanged = same(video.object->frame);
@@ -255,13 +264,11 @@ std::shared_ptr<const Record> History::read(const FILTER_PROC_VIDEO& video, bool
 	record->setup = setup;
 	record->frames.front() = base;
 	for (const auto& t : tracks) put(t, 0, record->frames.front());
-	if (!moving.empty()) {
-		record->frames.resize(static_cast<size_t>(reader.count()), record->frames.front());
-		for (int i = 1; i < reader.count(); i++)
-			for (const Track* t : moving) put(*t, i, record->frames[static_cast<size_t>(i)]);
-		record->link_motion();
-		record->shorten();
-	}
+	if (!moving.empty() || drifts(record->frames.front())) record->frames.resize(static_cast<size_t>(reader.count()), record->frames.front());
+	for (int i = 1; i < static_cast<int>(record->frames.size()); i++)
+		for (const Track* t : moving) put(*t, i, record->frames[static_cast<size_t>(i)]);
+	record->link_motion();
+	record->shorten();
 	record_ = std::move(record);
 	text_ = std::move(text);
 	return add_layers(layers, uses, reader.count());

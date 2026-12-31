@@ -1,8 +1,10 @@
-// 熱い所を上へ押し、発生源の勢いを足す
+// 流れを動かす力（上がる力・重さ・渦・乱流・風の変わった分）と、発生源の勢いを足す
+#include "motion.hlsli"
 #include "sources.hlsli"
 #include "solids.hlsli"
 Texture2D<float2> velocity : register(t0);
 Texture2D<float2> heat : register(t1);
+Texture2D<float4> smoke : register(t2);
 RWTexture2D<float2> result : register(u0);
 
 // 発生源の中では、勢いの向きの速さを、少なくとも勢いの強さまで上げる（分割数を変えても強さが変わらない）
@@ -20,14 +22,12 @@ float2 pushed(float2 p, float2 v) {
 	return v;
 }
 
-// 障害物の縁の近くの流れを、「すべり」の足りない分だけ、障害物の速さに近づける
-float2 gripped(float2 p, float2 v) {
+// 障害物の縁の近くの流れを、「すべり」の足りない分だけ、障害物の速さに近づける。away は縁までの距離、k はその障害物
+float2 gripped(float2 p, float2 v, float away, uint k) {
 #ifdef F2D_SOLID
-	uint k;
-	const float2 s = to_screen(p);
-	const float away = solid_nearest(s, k), band = max(1.5 * size, 4.0);
+	const float band = max(1.5 * size, 4.0);
 	if (away >= band || solids[k].grip <= 0.0) return v;
-	const float2 own = solid_velocity(k, s);
+	const float2 own = solid_velocity(k, to_screen(p));
 	const float slip = 1.0 - solids[k].grip * (1.0 - max(away, 0.0) / band);
 	return own + (v - own) * pow(max(slip, 0.0), dt * 60.0);	 // 分割数を変えても、強さが変わらない
 #else
@@ -35,15 +35,82 @@ float2 gripped(float2 p, float2 v) {
 #endif
 }
 
+// 位置 p のまわりの、煙の量の合計
+float smoke_around(float2 p) {
+	uint2 count;
+	smoke.GetDimensions(count.x, count.y);
+	float sum = 0.0;
+	[unroll] for (int k = 0; k < 4; k++) {
+		const float2 at = (p + float2((k & 1) - 0.5, (k >> 1) - 0.5) * 0.5) * cell / texel;
+		sum += dot(smoke[border(int2(floor(at)), int2(count))], 1.0);
+	}
+	return sum * 0.25;
+}
+
+// 計算の範囲の端（つながる端のほか）までの、升目の数
+float edge_distance(float2 p) {
+	const float2 d = low == kLoop ? 1e6 : min(p, float2(cells) - p);
+	return min(d.x, d.y);
+}
+
+float2 eddy(int2 c) { return eddies[low == kLoop ? around(c, cells) : clamp(c, 0, cells)]; }
+
+// 升目 c の左の辺（axis が0）か、上の辺（1）を横切る向きの加速（px/秒²）。away は障害物の縁までの距離（px）
+float acceleration(uint axis, int2 c, float away) {
+	static const float kCalm = 0.05;  // 回る速さの変わり方がこれより小さい所（1/秒/px）は、渦とみなさない
+	const int2 side = axis == 0 ? int2(1, 0) : int2(0, 1), along = side.yx;	 // 辺を横切る向きと、辺に沿う向き
+	const float across = dot(cell, float2(side)), length_of = dot(cell, float2(along));
+	const float warm = 0.5 * (heat[c].x + heat[border(c - side, cells)].x);	 // 計算の範囲の外は0
+	float a = dot(lift, float2(side)) * warm, amount = 0.0;
+	[branch] if (any(sink != 0.0) || (stir > 0.0 && only_smoke > 0.0)) amount = smoke_around(float2(c) + 0.5 * float2(along));
+	a += dot(sink, float2(side)) * amount;
+	[branch] if (swirl > 0.0 || stir > 0.0) {
+		const float2 one = eddy(c), two = eddy(c + along);
+		// 回る速さが強くなる向き（辺を横切る向きと、辺に沿う向き）。渦の真ん中へ向く
+		const float before = abs(eddy(c - side).x) + abs(eddy(c - side + along).x), after = abs(eddy(c + side).x) + abs(eddy(c + side + along).x);
+		const float2 inward = float2((after - before) / (4.0 * across), (abs(two.x) - abs(one.x)) / length_of);
+		// 渦の強調（vorticity confinement）：真ん中へ向く向きと直角に、回る向きへ押す
+		float turn_by = swirl * 0.5 * (one.x + two.x) * inward.y / (length(inward) + kCalm);
+		// 壁や障害物の縁では、縁に沿う流れを渦と間違えて、どこまでも速くする。縁から升目1つまでは0、4つから先は全部
+		turn_by *= saturate((min(away / size, edge_distance(float2(c) + 0.5 * float2(along))) - 1.0) / 3.0);
+		const float mask = only_smoke > 0.0 ? amount / (amount + 0.1) : 1.0;
+		a += (axis == 0 ? 1.0 : -1.0) * (turn_by + mask * (two.y - one.y) / length_of);
+	}
+	return a;
+}
+
+// 辺の真ん中 p の流速 v に、力を足す。a は axis の向きの加速
+float moved(uint axis, int2 c, float2 p, float2 v) {
+	uint k = 0;
+	float away = 1e6;
+#ifdef F2D_SOLID
+	away = solid_nearest(to_screen(p), k);
+#endif
+	const float more = acceleration(axis, c, away) * dt;
+	v += (axis == 0 ? float2(more, 0.0) : float2(0.0, more)) + gust;
+	// 障害物や発生源で弱まった風を、ゆっくり元の速さに戻す（つながる端では、外から新しい風が入らないため）。風と直角の流れは変えない
+	static const float kRecover = 0.3;	// 1秒に戻る割合
+	const float blow = dot(wind, wind);
+	if (blow > 0.0) v += wind * (1.0 - dot(v, wind) / blow) * (1.0 - exp(-kRecover * dt));
+	// 渦と乱流は、いつまでもかき混ぜ続けるので、出口のない画面ではどこまでも速くなる。速いほど強い、ごく弱い抵抗を付ける
+	static const float kGlide = 20000.0;  // 抵抗で3分の1の速さになるまでに進む長さ（px）
+	if (swirl > 0.0 || stir > 0.0) v = wind + (v - wind) / (1.0 + length(v - wind) * dt / kGlide);
+	return gripped(p, pushed(p, v), away, k)[axis];
+}
+
 [numthreads(8, 8, 1)]
 void csmain(uint3 id : SV_DispatchThreadID) {
 	if (any(int2(id.xy) > cells)) return;
 	const int2 c = face(int2(id.xy));
-	const float2 p = float2(c), before = velocity[c];
-	const float warm = 0.5 * (heat[c].x + heat[border(c - int2(0, 1), cells)].x);  // 計算の範囲の外は0
-	const float lift = buoyancy * dt * warm;
+	const float2 before = velocity[c];
 	float2 v = before;
-	if (c.x < cells.x) v.y = gripped(p + float2(0.5, 0.0), pushed(p + float2(0.5, 0.0), float2(velocity_axis(velocity, 0, p + float2(0.5, 0.0)), before.y - lift))).y;
-	if (c.y < cells.y) v.x = gripped(p + float2(0.0, 0.5), pushed(p + float2(0.0, 0.5), float2(before.x, velocity_axis(velocity, 1, p + float2(0.0, 0.5))))).x;
+	if (c.x < cells.x) {
+		const float2 p = float2(c) + float2(0.5, 0.0);
+		v.y = moved(1, c, p, float2(velocity_axis(velocity, 0, p), before.y));
+	}
+	if (c.y < cells.y) {
+		const float2 p = float2(c) + float2(0.0, 0.5);
+		v.x = moved(0, c, p, float2(before.x, velocity_axis(velocity, 1, p)));
+	}
 	result[id.xy] = stop_at_walls(c, v);
 }

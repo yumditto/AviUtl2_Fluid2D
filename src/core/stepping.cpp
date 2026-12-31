@@ -11,6 +11,9 @@ namespace {
 constexpr double kLongestStep = 1.0 / 120.0;  // 自動のときの、1回の時間の上限（秒）。1/60 では、速い流れの煙の縁に細かいギザギザが出た
 constexpr int kMostExtra = 2;				  // 発生源や障害物が速く動くとき、多くても何倍に分けるか
 
+// 自動のとき、time 秒を何回に分けるか。59.94fps や 29.97fps を、60fps や 30fps と同じ数に分けるため、わずかな超えは見逃す
+int enough_for(double time) { return std::max(static_cast<int>(std::ceil(time / kLongestStep - 0.02)), 1); }
+
 // 発生源の動きがなめらかな流れになるには、このフレームを何回に分ければよいか
 // 1回に自分の太さの3分の1より大きく動くと、流れが1回ごとの塊になって、煙の縁がくしの歯のようになる
 int needed_by(const SourceParams& s, double cell) {
@@ -43,21 +46,24 @@ int needed_by(const ObstacleParams& o, double cell) {
 Stepping make_stepping(const SimSetup& p) {
 	Stepping s;
 	s.frame_time = static_cast<double>(std::max(p.scale, 1)) / std::max(p.rate, 1);
-	// 59.94fps や 29.97fps を、60fps や 30fps と同じ数に分けるため、わずかな超えは見逃す
-	s.substeps = p.substeps > 0 ? p.substeps : std::max(static_cast<int>(std::ceil(s.frame_time / kLongestStep - 0.02)), 1);
-	s.dt = s.frame_time / s.substeps;
+	s.substeps = p.substeps > 0 ? p.substeps : enough_for(s.frame_time);
+	s.flow_time = s.frame_time;
+	s.dt = s.flow_time / s.substeps;
 	s.preroll = static_cast<int>(std::lround(std::max(p.preroll, 0.0) / s.frame_time));
 	return s;
 }
 
 Stepping make_stepping(const SimSetup& p, const FrameParams& frame) {
 	Stepping s = make_stepping(p);
+	s.flow_time = s.frame_time * std::max(frame.speed, 0.0);
+	s.dt = s.flow_time / s.substeps;
 	if (p.substeps > 0) return s;
-	int needed = 1;
+	const int least = enough_for(s.flow_time), most = std::max(s.substeps, least) * kMostExtra;
+	int needed = least;
 	for (const SourceParams& source : frame.sources) needed = std::max(needed, needed_by(source, p.cell));
 	for (const ObstacleParams& obstacle : frame.obstacles) needed = std::max(needed, needed_by(obstacle, p.cell));
-	s.substeps = std::clamp(needed, s.substeps, s.substeps * kMostExtra);
-	s.dt = s.frame_time / s.substeps;
+	s.substeps = std::min(needed, most);
+	s.dt = s.flow_time / s.substeps;
 	return s;
 }
 

@@ -57,7 +57,9 @@ bool emits(const SimSetup& setup, const SourceParams& s, int frame) {
 
 Emitters make_emitters(const SimSetup& setup, const Grid& grid, const FrameParams& params, int frame, int step, const LayerSizes& layers) {
 	const Stepping t = make_stepping(setup, params);
-	const double to = (frame - 1) * t.frame_time + (step + 1) * t.dt, from = to - t.dt;
+	// 出す時刻は、始まりからの時間で決める。ムラの模様は、流れの時計で変わる（「速さ」を遅くすると、模様もゆっくりになる）
+	const double part = t.frame_time / t.substeps, to = (frame - 1) * t.frame_time + (step + 1) * part, from = to - part;
+	const double clock = frame * t.frame_time + params.clock - (t.substeps - step - 1) * t.dt;
 	const float width = static_cast<float>(setup.width), height = static_cast<float>(setup.height);
 	const float cell = static_cast<float>(grid.cell), per_second = static_cast<float>(1.0 / t.frame_time);
 	// この回の始めと終わりに、フレームの終わりの位置まであとどれだけか
@@ -161,7 +163,7 @@ Emitters make_emitters(const SimSetup& setup, const Grid& grid, const FrameParam
 		e.noise = s.noise;
 		e.noise_scale = 1.0f / std::max(s.noise_size, 1.0f);
 		// 始まる前の計算の長さによらず、フレームの番号だけで決まる
-		e.noise_time = static_cast<float>(to * kNoiseSpeed);
+		e.noise_time = static_cast<float>(clock * kNoiseSpeed);
 		e.noise_seed = static_cast<float>(k);
 		e.push_x = std::cos(s.direction * kRadian) * s.speed;
 		e.push_y = std::sin(s.direction * kRadian) * s.speed;

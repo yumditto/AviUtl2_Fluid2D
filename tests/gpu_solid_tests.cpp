@@ -35,7 +35,7 @@ Record solid_record(ObstacleKind kind) {
 	o.width = o.height = 60.0f;
 	auto& s = r.frames[0].sources[0];
 	s.noise = 0.0f;
-	return r;
+	return calm(r);
 }
 
 double total(const Pixels& p) {
@@ -274,7 +274,7 @@ void test_solid_flow(ID3D11Device* d3d) {
 		auto& o = r.frames[0].obstacles[0];
 		o.x = -60.0f + edge * 0.5f, o.y = -30.0f + edge * 0.5f, o.width = 200.0f + edge, o.height = 40.0f + edge;
 		auto& bottom = r.frames[0].sources[0];
-		bottom.kind = SourceKind::Edge, bottom.speed = 120.0f, bottom.heat = 0.6f;
+		bottom.kind = SourceKind::Edge, bottom.speed = 120.0f, bottom.heat = 0.375f;
 		Simulation corner;
 		CHECK(ok(corner.advance(device, r, 60, error), error));
 		const Pixels v = read(device, corner.state().velocity);

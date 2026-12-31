@@ -42,6 +42,9 @@ public:
 		}
 		sum_ += ms;
 		most_ = std::max(most_, ms);
+		all_sum_ += ms;
+		all_most_ = std::max(all_most_, ms);
+		all_count_++;
 		if (++count_ < next_) return;
 		const Stepping s = make_stepping(setup);
 		log::info(L"計算の時間：1フレーム 平均 %.2f ms、最大 %.2f ms（%d フレーム、画面 %dx%d、升目 %dx%d、分割 %d）", sum_ / count_, most_, count_, width_, height_,
@@ -50,13 +53,20 @@ public:
 		count_ = 0;
 		next_ = kLater;
 	}
+	// 今の画面の大きさで計算した、全部のフレームの時間。まだなければ空
+	std::wstring total() const {
+		if (!all_count_) return L"";
+		wchar_t text[64];
+		std::swprintf(text, std::size(text), L"。計算の時間は平均 %.2f ms、最大 %.2f ms", all_sum_ / all_count_, all_most_);
+		return text;
+	}
 
 private:
 	static constexpr int kFirst = 120, kLater = 1200;  // 最初は早めに、あとはたまに
 	int width_ = 0, height_ = 0;
 	Grid grid_;
-	double sum_ = 0.0, most_ = 0.0;
-	int count_ = 0, next_ = kFirst;
+	double sum_ = 0.0, most_ = 0.0, all_sum_ = 0.0, all_most_ = 0.0;
+	int count_ = 0, next_ = kFirst, all_count_ = 0;
 };
 
 struct Instance {
@@ -95,8 +105,8 @@ void clear(Instance& inst) {
 	// 別のレイヤーの過去の絵は、消すとまた描かれるまで作れないので残す
 	const auto& pictures = inst.layers.pictures;
 	const std::wstring kept = pictures.count() ? L"。別のレイヤーの絵 " + std::to_wstring(pictures.count()) + L" 枚 " + std::to_wstring(std::lround(pictures.bytes() / 1e6)) + L" MB は残した" : L"";
-	log::info(L"キャッシュを消した：VRAM %d フレーム分 %.0f MB、メモリ %d フレーム分 %.0f MB。計算した数 %lld、そのうち前の結果と比べた数 %lld、違った数 %ls%ls", static_cast<int>(vram),
-			  static_cast<double>(vram) * mb, static_cast<int>(memory), static_cast<double>(memory) * mb, simulation.computed(), same.compared, different.c_str(), kept.c_str());
+	log::info(L"キャッシュを消した：VRAM %d フレーム分 %.0f MB、メモリ %d フレーム分 %.0f MB。計算した数 %lld、そのうち前の結果と比べた数 %lld、違った数 %ls%ls%ls", static_cast<int>(vram),
+			  static_cast<double>(vram) * mb, static_cast<int>(memory), static_cast<double>(memory) * mb, simulation.computed(), same.compared, different.c_str(), inst.times.total().c_str(), kept.c_str());
 }
 
 // 計算し直した結果が前と違ったとき、どこの何が違ったかをログに出す（docs/05 #32）。「キャッシュを消す」の行にも、始めの何個かを短く入れる

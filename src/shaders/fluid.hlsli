@@ -13,10 +13,11 @@ cbuffer Step : register(b0) {
 	float2 slope;		// 圧力の差に掛ける数（ふつうは1。升目を縮めた向きだけ、少し大きい）
 	float size;			// 升目の大きさの、頼まれた値（px）
 	float dt;			// 1回の時間（秒）
-	float buoyancy;		// 熱1のときに上へ加速する強さ（px/秒²）
+	float2 wind;		// 風（px/秒）。計算の範囲の外の空気の速さ
 	float heat_keep;	// 残す熱の割合（冷める）
 	float smoke_keep;	// 残す煙の割合（消える）
-	float unused_step;
+	float flow_keep;	// 残す流れの割合（止まる）。風には掛けない
+	float3 unused_step;
 };
 
 static const int kOpen = 0, kWall = 1, kLoop = 2;	// 端の扱い：流れ出る、壁、反対側へつながる
@@ -79,11 +80,11 @@ float velocity_axis(Texture2D<float2> image, uint axis, float2 p) {
 }
 float2 velocity_at(Texture2D<float2> image, float2 p) { return float2(velocity_axis(image, 0, p), velocity_axis(image, 1, p)); }
 
-// 流れてきた空気の流速に掛ける数。計算の範囲の外の空気は止まっているので、外から来たら0（1升目の間で0にする）
-// 縁の値が続くとみなすと、入ってくる風が弱まらず、画面全体の流れがどこまでも速くなる
-float still_outside(float2 p) {
+// p から流れてきた空気の流速（axis の向き）。計算の範囲の外の空気は風と同じ速さなので、外から来たら、風にする（1升目の間で移る）
+// 縁の値が続くとみなすと、入ってくる流れが弱まらず、画面全体の流れがどこまでも速くなる
+float4 or_wind(uint axis, float4 v, float2 p) {
 	const float2 away = abs(p - clamp(p, 0.0, float2(cells)));
-	return saturate(1.0 - max(away.x, away.y));
+	return wind[axis] + (v - wind[axis]) * saturate(1.0 - max(away.x, away.y));
 }
 
 // 流れに乗って time 秒進んだ位置（マイナスなら戻った位置）。途中の流速を1回見る（2次）

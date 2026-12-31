@@ -4,6 +4,9 @@
 #include <array>
 #include <cmath>
 
+#include "core/motion.h"
+#include "core/stepping.h"
+
 namespace f2d {
 
 namespace {
@@ -39,6 +42,24 @@ void link(int count, const Same& same, const Get& get, const Set& set) {
 
 } // namespace
 
+void settle(FrameParams& p, bool first) {
+	const FrameParams initial;
+	// 始まる前の計算は、いつも100%の速さで進める。「速さ」を変えても始まりの絵は同じで、0なら、その絵のまま止まる
+	if (first) p.speed = initial.speed;
+	if (p.buoyancy == 0.0 && p.weight == 0.0) p.up = initial.up;
+	if (p.wind == 0.0) p.wind_direction = initial.wind_direction;
+	if (p.turbulence == 0.0) {
+		p.turb_size = initial.turb_size;
+		p.turb_change = initial.turb_change;
+		p.turb_detail = initial.turb_detail;
+		p.turb_seed = initial.turb_seed;
+		p.turb_inside = initial.turb_inside;
+		p.turb_clock = 0.0;
+	}
+}
+
+bool drifts(const FrameParams& p) { return p.speed != 1.0 || (p.turbulence != 0.0 && p.turb_change != 1.0); }
+
 const FrameParams& Record::at(int frame) const {
 	return frames[static_cast<size_t>(std::clamp(frame, 0, static_cast<int>(frames.size()) - 1))];
 }
@@ -61,6 +82,21 @@ void Record::link_motion() {
 		each(&FrameParams::obstacles, k, [](const O& o) { return std::array{ o.x, o.y }; }, [](O& o, const auto& m) { o.dx = m[0], o.dy = m[1]; });
 		each(&FrameParams::obstacles, k, [](const O& o) { return std::array{ o.width, o.height }; }, [](O& o, const auto& m) { o.dwidth = m[0], o.dheight = m[1]; });
 		each(&FrameParams::obstacles, k, [](const O& o) { return std::array{ o.angle }; }, [](O& o, const auto& m) { o.dangle = m[0]; });
+	}
+	const double time = make_stepping(setup).frame_time;
+	double clock = 0.0, turb_clock = 0.0;
+	for (int i = 0; i < count; i++) {
+		FrameParams& p = frames[static_cast<size_t>(i)];
+		settle(p, i == 0);
+		if (i > 0) {
+			clock += (p.speed - 1.0) * time;
+			turb_clock += (p.speed * p.turb_change - 1.0) * time;
+		}
+		p.clock = clock;
+		p.turb_clock = p.turbulence != 0.0 ? turb_clock : 0.0;
+		const auto now = wind_of(p), before = i > 0 ? wind_of(frames[static_cast<size_t>(i) - 1]) : now;
+		p.gust_x = now[0] - before[0];
+		p.gust_y = now[1] - before[1];
 	}
 }
 
