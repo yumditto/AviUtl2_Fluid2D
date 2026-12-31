@@ -168,9 +168,6 @@ float2 source_push(Source s, float2 p) {
 	return v;
 }
 
-// 升目の位置 p を、画面の左上からの px にする
-float2 to_screen(float2 p) { return (p - origin) * cell; }
-
 // k 番目の発生源の、升目の位置 p での濃さと色（source_at と同じ形）。出していないときは0
 float4 emitted_at(uint k, float2 p, float spacing, float2 carried) {
 	const Source s = sources[k];

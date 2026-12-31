@@ -7,6 +7,7 @@
 namespace f2d {
 
 constexpr int kMaxSources = 4;
+constexpr int kMaxObstacles = 4;
 
 // 画面の端の扱い（シェーダーの low・high と同じ値）
 enum class Border { Open = 0, Wall = 1, Loop = 2 };	 // 流れ出る、壁、反対側へつながる
@@ -26,6 +27,7 @@ struct SimSetup {
 	double preroll = 1.0;			  // 始まる前に計算しておく秒数
 	Borders borders;
 	bool tint = false;				  // 絵の色を使う発生源があるか（煙の色の画像を、状態に足す）
+	bool solid = false;				  // 障害物があるか（どれかのフレームにあれば true）
 
 	bool operator==(const SimSetup&) const = default;
 };
@@ -62,12 +64,31 @@ struct SourceParams {
 	bool operator==(const SourceParams&) const = default;
 };
 
+enum class ObstacleKind { None = 0, Layer, Circle, Box };  // solids.hlsli と同じ値
+
+// 障害物。流れも煙も通さない
+struct ObstacleParams {
+	ObstacleKind kind = ObstacleKind::None;
+	Channel channel = Channel::Alpha;  // Layer だけ。この値が50%より大きい所が障害物になる
+	bool invert = false;			   // Layer だけ。絵のない所（絵の外の全部も）を障害物にする
+	uint64_t picture = 0;			   // SourceParams と同じ
+	int body = 0;
+	float x = 0.0f, y = 0.0f;
+	float width = 150.0f, height = 150.0f, angle = 0.0f;  // Circle の幅は直径。Layer では拡大率（1 = 等倍。マイナスは裏返し）
+	float slip = 1.0f;									  // すべり（1 = 100%：縁に沿った流れを妨げない、0：縁の流れは障害物と一緒に動く）
+	// 前のフレームからの動き（link_motion が入れる）。飛び移ったときは0
+	float dx = 0.0f, dy = 0.0f, dwidth = 0.0f, dheight = 0.0f, dangle = 0.0f;
+
+	bool operator==(const ObstacleParams&) const = default;
+};
+
 // フレームごとに変わってよい値（移動や中間点を付けられる項目）
 struct FrameParams {
 	double buoyancy = 1.0;	// 上がる力（1 = 100%）
 	double cooling = 2.0;	// 冷める時間（秒）。0は「冷めない」
 	double fade = 4.0;		// 消える時間（秒）。0は「消えない」
 	std::array<SourceParams, kMaxSources> sources = { SourceParams{ SourceKind::Point } };
+	std::array<ObstacleParams, kMaxObstacles> obstacles;
 
 	bool operator==(const FrameParams&) const = default;
 };

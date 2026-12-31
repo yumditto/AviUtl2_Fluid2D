@@ -1,6 +1,7 @@
 // 煙を流し、消えた分を引いて、発生源の煙を足す
 // 流れをさかのぼった位置の、まわりの16個を3次で混ぜる。いちばん近い4つの値は超えさせない
 #include "sources.hlsli"
+#include "solids.hlsli"
 Texture2D<float2> velocity : register(t0);
 Texture2D<float4> smoke : register(t1);	 // 発生源1〜4の煙の量
 RWTexture2D<float4> result : register(u0);
@@ -18,18 +19,17 @@ float4 weights(float f) {
 }
 
 // at は煙の画像の上の位置（画素の数）。流れ出る端の外は0
+// 番号で読む配列を使わず、くり返しも開く。実機のGPUで、煙の計算だけがときどき違う答えになったため（docs/05 #32）
 float4 smoke_at(Texture2D<float4> image, float2 at, int2 count) {
 	at = clamp(at, -4.0, float2(count) + 4.0) - 0.5;
 	const int2 i = int2(floor(at));
 	const float2 f = at - float2(i);
-	int2 place[4];
-	for (int k = 0; k < 4; k++) place[k] = border(i + k - 1, count);
 	const float4 wx = weights(f.x), wy = weights(f.y);
 	float4 sum = 0.0, low = 1e9, high = 0.0;
-	for (int y = 0; y < 4; y++) {
+	[unroll] for (int y = 0; y < 4; y++) {
 		float4 row = 0.0;
-		for (int x = 0; x < 4; x++) {
-			const float4 v = image[int2(place[x].x, place[y].y)];
+		[unroll] for (int x = 0; x < 4; x++) {
+			const float4 v = image[border(i + int2(x, y) - 1, count)];
 			row += v * wx[x];
 			if ((x == 1 || x == 2) && (y == 1 || y == 2)) {
 				low = min(low, v);
@@ -47,8 +47,8 @@ void csmain(uint3 id : SV_DispatchThreadID) {
 	result.GetDimensions(count.x, count.y);
 	if (any(id.xy >= count)) return;
 	const float2 p = (float2(id.xy) + 0.5) * texel / cell;
-	const float2 from = trace(velocity, p, -dt), carried = way_to(from, p) * cell;
-	const float2 at = from * cell / texel;
+	const float2 from = travel(velocity, p, -dt), carried = way_to(from, p) * cell;
+	const float2 at = clear_of_solids(from, 1.5 * texel.x) * cell / texel;	// 縁に近すぎると、障害物の中の画素も混ざって、縁に点々が出る
 	float4 v = smoke_at(smoke, at, int2(count)) * smoke_keep;
 #ifdef F2D_TINT
 	const float4 tinted = float4(has_color(0), has_color(1), has_color(2), has_color(3));
@@ -66,8 +66,9 @@ void csmain(uint3 id : SV_DispatchThreadID) {
 #endif
 		v = max(v, mine * sources[k].smoke * source.a);
 	}
-	result[id.xy] = clamp(finite(v), 0.0, kMaxAmount);
+	const float keep = deep_inside(p) ? 0.0 : 1.0;
+	result[id.xy] = clamp(finite(v), 0.0, kMaxAmount) * keep;
 #ifdef F2D_TINT
-	tint_result[id.xy] = float4(clamp(finite(color.rgbb).rgb, 0.0, kMaxAmount), 0.0);
+	tint_result[id.xy] = float4(clamp(finite(color.rgbb).rgb, 0.0, kMaxAmount) * keep, 0.0);
 #endif
 }

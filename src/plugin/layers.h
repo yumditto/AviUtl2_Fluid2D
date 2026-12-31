@@ -1,4 +1,4 @@
-// 発生源にする、別のレイヤーの物：過去の位置と絵を用意する（docs/01 の3.6）
+// 発生源や障害物にする、別のレイヤーの物：過去の位置と絵を用意する（docs/01 の3.6）
 #pragma once
 #include <cstdint>
 #include <map>
@@ -17,11 +17,12 @@ namespace f2d {
 // 本体の関数を呼ぶので、書いてある物のほかは、gpu().mutex を持たないで呼ぶ
 class Layers {
 public:
-	// 発生源 k の、相手のレイヤー（0からの番号）と、使う値
+	// 発生源か障害物の、相手のレイヤー（どちらも0からの番号）と、使う値
 	struct Use {
-		int source = 0, layer = 0;
+		int index = 0, layer = 0;
 		Channel channel = Channel::Alpha;
-		double fine = 1.0;	// 絵に要る細かさ（画面の px）
+		double fine = 1.0;		// 絵に要る細かさ（画面の px）
+		bool obstacle = false;	// index は、障害物の番号
 
 		bool operator==(const Use&) const = default;
 	};
@@ -30,7 +31,7 @@ public:
 	void read(FILTER_PROC_VIDEO& video, const std::vector<Use>& uses, bool saving);
 	// 前に呼んだときから、fill の結果が変わったら増える
 	long long revision() const { return revision_; }
-	// 発生源の、全部のフレームの位置と絵の番号を入れる。frames の数は、オブジェクトの長さ
+	// 発生源と障害物の、全部のフレームの位置と絵の番号を入れる。frames の数は、オブジェクトの長さ
 	void fill(std::vector<FrameParams>& frames) const;
 	// from から last までの、まだない絵を作り直す（いくつか作ったら戻る）。作り直せない絵は、ないことにする（revision が増える）
 	// from の絵がなく、どうしても作れないときは false
@@ -50,6 +51,7 @@ private:
 		OBJECT_HANDLE handle = nullptr;	 // 今回の描画の間だけ使える
 		std::string content, placing;	 // 絵の中身に効く設定と、それも入れた全部の設定
 		uint64_t key = 0;				 // content から決まる番号
+		uint64_t copy = 0;				 // Still：何回目に写した絵か（next_copy）
 		Alias alias;
 		PastPlan plan;
 		int checks = 0, checked = -1;	// 作り直した絵が本物と同じだった回数と、最後に確かめたフレーム
@@ -59,7 +61,7 @@ private:
 		int first = 0;			// poses と values の最初のフレーム
 		std::vector<Pose> poses;
 		std::vector<uint64_t> values;	// Remake：そのフレームの設定の値から決まる番号
-		std::map<int, int> recorded;	// Record：絵を残したフレーム → 何回目の絵か
+		std::map<int, uint64_t> recorded;	// Record：絵を残したフレーム → 何回目に写した絵か（next_copy）
 		std::set<uint64_t> owned;		// 残した絵の番号（Remake の物は、いつでも作れるので入れない）
 		int replaced = 0;				// 残した絵が、あとで違う絵になった数
 
@@ -88,6 +90,8 @@ private:
 	bool next_shift(int number, Body& body);
 	bool make(FILTER_PROC_VIDEO& video, Body& body, int frame, const Use& use);
 	bool keep(Body& body, int frame, const Use& use, ID3D11Texture2D* image);
+	bool lost(const Body& body, int frame, const Use& use) const;
+	void renew(Body& body, int frame);
 	void drop_pictures(Body& body);
 	void use_record(int number, Body& body, const std::string& why);
 	ID3D11Texture2D* remake(FILTER_PROC_VIDEO& video, const Body& body, int frame);

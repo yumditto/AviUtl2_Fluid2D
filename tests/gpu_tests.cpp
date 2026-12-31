@@ -5,41 +5,18 @@
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
-#include <functional>
 #include <map>
 #include <memory>
 #include <random>
 #include <string>
 #include <vector>
 
-#include "core/half.h"
+#include "gpu_test_tools.h"
 #include "sim/look.h"
 #include "sim/pool.h"
-#include "sim/readback.h"
-#include "sim/simulation.h"
 #include "sim/state_check.h"
 
-using namespace f2d;
-using namespace f2d::sim;
-
 namespace {
-
-int g_failed = 0, g_passed = 0;
-
-#define CHECK(condition)                                                     \
-	do {                                                                     \
-		if (condition) {                                                     \
-			g_passed++;                                                      \
-		} else {                                                             \
-			g_failed++;                                                      \
-			std::fprintf(stderr, "NG: %s:%d %s\n", __FILE__, __LINE__, #condition); \
-		}                                                                    \
-	} while (0)
-
-bool ok(bool done, const std::wstring& error) {
-	if (!done) std::fprintf(stderr, "%ls\n", error.c_str());
-	return done;
-}
 
 ComPtr<ID3D11Device> create_device() {
 	ComPtr<ID3D11Device> device;
@@ -49,59 +26,12 @@ ComPtr<ID3D11Device> create_device() {
 	return device;
 }
 
-ComPtr<ID3D11Texture2D> create_image(ID3D11Device* device, UINT width, UINT height, UINT bind) {
-	D3D11_TEXTURE2D_DESC d{};
-	d.Width = width;
-	d.Height = height;
-	d.MipLevels = d.ArraySize = 1;
-	d.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;	// 本体のオブジェクトの画像と同じ形式
-	d.SampleDesc.Count = 1;
-	d.BindFlags = bind;
-	ComPtr<ID3D11Texture2D> t;
-	device->CreateTexture2D(&d, nullptr, &t);
-	return t;
-}
-
-Pixels read(Device& device, const Device::Texture& t) {
-	Pixels p;
-	std::wstring error;
-	CHECK(ok(read_texture(device, t.texture.Get(), p, error), error));
-	return p;
-}
-
-// 小さい画面の設定（速く終わるように）
-Record small_record() {
-	Record r;
-	r.setup.width = 320;
-	r.setup.height = 240;
-	r.setup.preroll = 0.0;
-	r.frames[0].sources[0].y = 80.0;
-	return r;
-}
-
-// 端の扱い（左・上・右・下）
-constexpr Borders kWalls{ Border::Wall, Border::Wall, Border::Wall, Border::Wall }, kLoops{ Border::Loop, Border::Loop, Border::Loop, Border::Loop },
-	kFloor{ Border::Open, Border::Open, Border::Open, Border::Wall }, kTunnel{ Border::Loop, Border::Wall, Border::Loop, Border::Open },
-	kCup{ Border::Wall, Border::Open, Border::Wall, Border::Wall };
-
-struct Saved {
-	std::vector<float> velocity, heat, smoke;
-	bool operator==(const Saved&) const = default;
-};
-Saved save(Device& device, const Simulation& s) { return { read(device, s.state().velocity).values, read(device, s.state().heat).values, read(device, s.state().smoke).values }; }
-
 // 計算し直したフレームが、どれも前と同じだったか（プラグインが実機で出す数と同じ物）
 bool all_same(Device& device, Simulation& s, long long least) {
 	s.fingerprint().collect(device, true);
 	const auto& r = s.fingerprint().report();
 	if (r.compared < least || r.different) std::fprintf(stderr, "比べた数 %lld、違った数 %lld\n", r.compared, r.different);
 	return r.compared >= least && r.different == 0;
-}
-
-double rms(const std::vector<double>& v) {
-	double sum = 0.0;
-	for (const double x : v) sum += x * x;
-	return std::sqrt(sum / static_cast<double>(v.size()));
 }
 
 // 圧力計算後の残り（右辺に対する割合）
@@ -235,6 +165,8 @@ Record busy_record() {
 	return r;
 }
 
+} // namespace
+
 // 同じフレームは、どの順番で計算しても1ビットも違わない
 void check_order(ID3D11Device* d3d, const Record& params) {
 	Device device;
@@ -265,6 +197,9 @@ void check_order(ID3D11Device* d3d, const Record& params) {
 	CHECK(ok(b.advance(device, params, 24, error), error));
 	CHECK(save(device, b) == forward[24]);
 }
+
+namespace {
+
 void test_order(ID3D11Device* d3d) {
 	Record params = small_record();
 	params.setup.preroll = 0.1;
@@ -406,11 +341,38 @@ void test_fingerprint(ID3D11Device* d3d) {
 	f.add(device, 1, copy);
 	f.collect(device, true);
 	CHECK(f.report().compared == 4 && f.report().different == 2);
+	// 初めに違ったフレームだけを、どこの何が違ったかと一緒に受け取る（2 は、1 が合っていたので入る）
+	const auto found = f.take_differences();
+	CHECK(found.size() == 2 && f.take_differences().empty());
+	if (found.size() == 2) {
+		const auto& d = found[1];
+		CHECK(found[0].frame == 2 && found[0].before == 2 && found[0].now == 5);
+		CHECK(d.frame == 1 && d.places[Fingerprint::kSmoke] == 1 && d.places[Fingerprint::kVelocity] == 0 && d.places[Fingerprint::kHeat] == 0 && d.x == 0 && d.y == 0 && !d.values);
+	}
+	f.add(device, 2, copy);	 // 前のフレームから違うので、数えるだけ
+	f.collect(device, true);
+	CHECK(f.report().different == 3 && f.take_differences().empty());
 	// 設定が変わったら、前の結果とは比べない
 	f.drop_from(1);
 	add(1, 5);
 	f.collect(device, true);
-	CHECK(f.report().compared == 4);
+	CHECK(f.report().compared == 5);
+	// 控えの煙の1画素を変えると、次のフレームから結果が変わる。見つけてすぐ、もう一度計算して見比べる（今の計算どうしは同じ）
+	Simulation broken;
+	const auto record = std::make_shared<const Record>(small_record());
+	const CacheLimits few{ 0, 0.0, 1e9 }, many;	 // few は、VRAMに2フレームだけ残す
+	CHECK(ok(broken.advance(device, record, 40, few, error), error) && broken.cached().memory().count(30) == 1);
+	if (broken.cached().memory().count(30) == 0) return;
+	const uint16_t thick[4] = { 0x3c00, 0, 0, 0 };
+	copy.copy_from(device, broken.cached().memory().at(30));
+	device.context()->UpdateSubresource(copy.smoke.texture.Get(), 0, &box, thick, 8, 0);
+	broken.cached().memory().at(30).copy_from(device, copy);
+	CHECK(ok(broken.advance(device, record, 31, many, error), error));
+	broken.fingerprint().collect(device, true);
+	CHECK(ok(broken.advance(device, record, 32, many, error), error));
+	const auto wrong = broken.fingerprint().take_differences();
+	CHECK(wrong.size() == 1 && wrong[0].frame == 31 && wrong[0].texels == 0);
+	if (wrong.size() == 1) CHECK(wrong[0].amount > 0.5 && wrong[0].amount < 1.5 && broken.fingerprint().report().most >= wrong[0].amount);  // 変えた1画素の量は1
 }
 
 // 待つ時間を過ぎたら途中で止め、続きから進む。着いた絵は、一度に計算したときと同じ
@@ -888,17 +850,6 @@ void test_emission(ID3D11Device* d3d) {
 	}
 }
 
-// 絵。color は、画素の真ん中の位置（0〜1）から、乗算済みアルファの色を返す
-ComPtr<ID3D11Texture2D> paint(Device& device, UINT width, UINT height, const std::function<std::array<float, 4>(double, double)>& color) {
-	const auto t = create_image(device.device(), width, height, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
-	std::vector<uint16_t> pixels;
-	for (UINT y = 0; y < height; y++)
-		for (UINT x = 0; x < width; x++)
-			for (const float v : color((x + 0.5) / width, (y + 0.5) / height)) pixels.push_back(float_to_half(v));
-	device.context()->UpdateSubresource(t.Get(), 0, nullptr, pixels.data(), width * 8, 0);
-	return t;
-}
-
 // 別のレイヤーの絵を出す発生源
 Record layer_record(uint64_t picture) {
 	Record r = small_record();
@@ -1186,7 +1137,9 @@ int main(int argc, char** argv) {
 				  { "extreme", test_extreme }, { "long", test_long },	 { "smoke", test_smoke }, { "look", test_look },   { "device", test_device },
 				  { "order_busy", test_order_busy }, { "extreme_closed", test_extreme_closed }, { "long_closed", test_long_closed },
 				  { "shapes", test_shapes }, { "emission", test_emission }, { "borders", test_borders }, { "drag", test_drag },
-				  { "layers", test_layers }, { "pictures", test_pictures } };
+				  { "layers", test_layers }, { "pictures", test_pictures },
+				  { "solid_pressure", test_solid_pressure }, { "solid_flow", test_solid_flow }, { "solid_move", test_solid_move },
+				  { "solid_layer", test_solid_layer }, { "solid_order", test_solid_order }, { "solid_extreme", test_solid_extreme } };
 	for (const auto& t : tests)
 		if (argc < 2 || std::any_of(argv + 1, argv + argc, [&](const char* a) { return std::strcmp(a, t.name) == 0; })) t.run(device.Get());
 	std::printf("%d ok, %d failed\n", g_passed, g_failed);

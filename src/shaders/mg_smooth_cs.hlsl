@@ -7,5 +7,5 @@ RWTexture2D<float> pressure : register(u0);
 void csmain(uint3 id : SV_DispatchThreadID) {
 	const int2 c = int2(id.x * 2 + ((id.y + color) & 1), id.y);
 	if (any(c >= size)) return;
-	pressure[c] = (NEIGHBORS(pressure, c) - right[c]) / weight(c);
+	[unroll] for (int part = 0; part < kParts; part++) pressure[spot(c, part)] = (NEIGHBORS(pressure, c, part) - right[spot(c, part)]) / weight(c, part);
 }

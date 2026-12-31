@@ -1,10 +1,11 @@
 // 確認表示。画面の1画素ごとに、流速・圧力・温度・発生源を色にする
 #include "heat.hlsli"
 #include "sources.hlsli"
+#include "solids.hlsli"
 cbuffer View : register(b2) {
 	float4 colors[4];  // 発生源1〜4の色
 	uint2 screen;	   // 画面の大きさ
-	uint kind;		   // 0=流速、1=圧力、2=温度、3=発生源
+	uint kind;		   // 0=流速、1=圧力、2=温度、3=発生源、4=障害物
 	uint unused_view;
 };
 Texture2D<float2> velocity : register(t0);
@@ -54,6 +55,11 @@ void csmain(uint3 id : SV_DispatchThreadID) {
 	if (kind == 0) color = velocity_color(velocity_at(velocity, p));
 	else if (kind == 1) color = pressure_color(p);
 	else if (kind == 2) color = heat_color(blend(heat_around(heat, p)).x);
-	else color = source_color(p);
+	else if (kind == 3) color = source_color(p);
+	else color = 0.0;
+#ifdef F2D_SOLID
+	const float covered = saturate(0.5 - solid_nearest(float2(id.xy) + 0.5));
+	color = lerp(color, kind == 4 ? 1.0 : 0.3, covered);  // ほかの表示では、灰色で形だけ見せる
+#endif
 	target[id.xy] = float4(color, 1.0);
 }

@@ -1,16 +1,19 @@
 // 流れを1フレーム進める（docs/01_構成案.md の2章）
 #pragma once
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <vector>
 
 #include "core/emission.h"
 #include "core/grid.h"
+#include "core/obstacles.h"
 #include "core/params.h"
 #include "core/stepping.h"
 #include "sim/device.h"
 #include "sim/multigrid.h"
 #include "sim/pictures.h"
+#include "sim/shape.h"
 
 namespace f2d::sim {
 
@@ -34,7 +37,7 @@ public:
 	// このデバイスと升目の物。まだなければ作る。作れなければ nullptr
 	static std::shared_ptr<Solver> share(Device& device, const Grid& grid, std::wstring& error);
 	// これからの計算に使う値を決める。frame は計算するフレームの番号（始まりが0）
-	// pictures にない絵からは、何も出さない
+	// pictures にない絵からは、何も出さない。障害物にもしない
 	bool use(Device& device, const SimSetup& setup, const FrameParams& params, int frame, Pictures* pictures, std::wstring& error);
 	// from の次のフレームの状態を to に作る（from は変えない。from と to は別の物）
 	void step_frame(Device& device, const FluidState& from, const FluidState& to);
@@ -42,19 +45,33 @@ public:
 	const Device::Texture& next_pressure(Device& device, const FluidState& state);
 	// テスト用：次に圧力を解く前の流速と、最後の1回で圧力を引いたあとの流速
 	const Device::Texture& forced(Device& device, const FluidState& state);
-	const Device::Texture& flow() const { return velocity_[1]; }
+	const Device::Texture& flow() const { return grid_.solid ? spread_ : velocity_[1]; }
+	// テスト用：升目の辺の、障害物でふさがれずに開いている割合（grid().solid のときだけ）
+	const Device::Texture& open() const { return multigrid_.open(); }
+	const Solids& solids() const { return steps_.back().solids; }  // フレームの終わりの障害物
 
 	const Grid& grid() const { return grid_; }
-	ID3D11Buffer* constants() const { return step_constants_.Get(); }
-	ID3D11Buffer* sources() const { return sources_.back().Get(); }  // フレームの終わりの発生源
-	std::array<ID3D11ShaderResourceView*, kMaxSources> pictures() const;	 // 発生源の絵
+	// 絵や確認表示を描くときに要る、フレームの終わりの発生源と障害物を入れる
+	void add_things(Dispatch& pass) const { add_things(pass, steps_.back()); }
+	// use で決めた値（発生源と障害物の位置など）から作る、短い値。同じ値なら同じになる
+	uint64_t values() const { return values_; }
 	// k 番目の発生源は、絵の色を使うか
 	bool has_color(size_t k) const { return used_ && used_->params.sources[k].kind == SourceKind::Layer && used_->params.sources[k].channel == Channel::Color; }
 
 private:
+	// 1フレームの中の、1回分の発生源と障害物
+	struct Step {
+		ComPtr<ID3D11Buffer> source_constants, solid_constants;
+		Solids solids;
+	};
 	bool prepare(Device& device, const Grid& grid, std::wstring& error);
-	void add_forces(Device& device, const FluidState& state, ID3D11Buffer* sources);
-	void solve_pressure(Device& device, ID3D11Buffer* sources);
+	void add_things(Dispatch& pass, const Step& step) const;
+	void open_faces(Device& device, const Step& step);
+	void add_forces(Device& device, const FluidState& state, const Step& step);
+	void solve_pressure(Device& device, const Step& step);
+	// out の全部の画素を計算する
+	void dispatch(Device& device, const ComPtr<ID3D11ComputeShader>& shader, ID3D11Buffer* constants, const Step& step, std::array<ID3D11ShaderResourceView*, 3> inputs, const Device::Texture& out,
+				  const Device::Texture* out2 = nullptr) const;
 
 	ID3D11Device* device_ = nullptr;  // どのデバイスの物か
 	Grid grid_;
@@ -64,15 +81,25 @@ private:
 		FrameParams params;
 		int frame;
 		std::array<uint64_t, kMaxSources> pictures;	 // 使えた絵
+		std::array<uint64_t, kMaxObstacles> shapes;
 		bool operator==(const Used&) const = default;
 	};
 	std::optional<Used> used_;	// 今の定数を作った値
+	uint64_t values_ = 0;
 	Multigrid multigrid_;
 	Device::Texture velocity_[2], heat_[2], smoke_, tint_;	// 計算の途中
+	Device::Texture spread_;  // 障害物の中まで広げた流れ（障害物があるときだけ）
 	std::array<Stamp, kMaxSources> stamps_;
+	std::array<Shape, kMaxObstacles> shapes_;
+	struct Opened {
+		Solids solids;
+		std::array<uint64_t, kMaxObstacles> shapes;
+		bool operator==(const Opened&) const = default;
+	};
+	std::optional<Opened> opened_;	// multigrid_ の open を作った障害物
 	ComPtr<ID3D11Buffer> step_constants_, last_constants_;	// 最後の1回だけ、1フレーム分を冷まして消す
-	std::vector<ComPtr<ID3D11Buffer>> sources_;			   // 1フレームの中の、回ごとの発生源
-	ComPtr<ID3D11ComputeShader> emit_, force_, divergence_, project_, advect_velocity_, correct_velocity_, advect_heat_, correct_heat_, advect_smoke_;
+	std::vector<Step> steps_;
+	ComPtr<ID3D11ComputeShader> open_, flow_, emit_, force_, divergence_, project_, advect_velocity_, correct_velocity_, advect_heat_, correct_heat_, advect_smoke_;
 };
 
 } // namespace f2d::sim

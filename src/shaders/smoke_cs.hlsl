@@ -1,5 +1,5 @@
 // 煙の量から絵を作る。流れは計算し直さない
-#include "fluid.hlsli"
+#include "solids.hlsli"
 cbuffer Smoke : register(b2) {
 	float4 colors[4];  // 発生源1〜4の色（1を超えてもよい）。絵の色を使う発生源は0（tint に入っている）
 	uint2 screen;	   // 画面の大きさ
@@ -25,7 +25,10 @@ void csmain(uint3 id : SV_DispatchThreadID) {
 	const int2 i = border(int2(floor(at)), int2(count)), j = border(int2(floor(at)) + 1, int2(count));
 	const float4 amount = read(smoke, i, j, f);
 	const float total = dot(amount, 1.0);
-	const float alpha = 1.0 - exp(-kThickness * density * total);
+	float alpha = 1.0 - exp(-kThickness * density * total);
+#ifdef F2D_SOLID
+	alpha *= saturate(solid_nearest(float2(id.xy) + 0.5) + 0.5);  // 障害物の形に切り抜く
+#endif
 	const float3 color = (colors[0].rgb * amount.x + colors[1].rgb * amount.y + colors[2].rgb * amount.z + colors[3].rgb * amount.w + read(tint, i, j, f).rgb) / max(total, 1e-6);
 	target[id.xy] = float4(color * alpha, alpha);  // 乗算済みアルファ
 }

@@ -8,7 +8,6 @@
 namespace f2d::ui {
 
 constexpr int kMaxForces = 4;
-constexpr int kMaxObstacles = 4;
 constexpr int kGradientColors = 8;
 
 // 選択肢の値（保存されるので、公開後は変えない）

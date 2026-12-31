@@ -72,6 +72,7 @@ private:
 	bool start_from(Device& device, int target, int& frame, std::wstring& error);
 	bool take_vram(Device& device, int target, std::optional<int> in_use, FluidState& out, std::wstring& error);
 	void keep_in_memory(Device& device, int frame);
+	void examine(Device& device, Fingerprint::Difference& d, Pictures* pictures);
 
 	std::shared_ptr<const Record> record_;
 	std::shared_ptr<Solver> solver_;
@@ -85,6 +86,7 @@ private:
 	int frame_ = 0, target_ = 0;  // 最後に advance で着いたフレームと、頼まれたフレーム
 	std::optional<int> lacks_;
 	long long computed_ = 0;
+	int examined_ = 0;
 };
 
 } // namespace f2d::sim

@@ -14,21 +14,25 @@ namespace {
 struct Track {
 	const FILTER_ITEM_TRACK* item;
 	double unit;
-	double FrameParams::*value;	 // これか、source 番目の発生源の part に入れる
-	int source = 0;
+	double FrameParams::*value;	 // これか、index 番目の発生源の part か、障害物の side に入れる
+	size_t index = 0;
 	float SourceParams::*part = nullptr;
+	float ObstacleParams::*side = nullptr;
 
 	void put(FrameParams& p, double v) const {
-		if (part) p.sources[static_cast<size_t>(source)].*part = static_cast<float>(v / unit);
+		if (part) p.sources[index].*part = static_cast<float>(v / unit);
+		else if (side) p.obstacles[index].*side = static_cast<float>(v / unit);
 		else p.*value = v / unit;
 	}
 };
 
-// 発生源にするレイヤーの、0からの番号。なければ -1。自分のレイヤーは使えない
-int source_layer(const ui::SourceItems& items, const OBJECT_INFO& object) {
-	const int layer = static_cast<int>(items.layer->value) - 1;
-	return items.kind->value == ui::kSourceLayer && layer != object.layer && layer != object.effect_layer ? layer : -1;
+// 使うレイヤーの、0からの番号。なければ -1。自分のレイヤーは使えない
+int other_layer(const FILTER_ITEM_TRACK* item, const OBJECT_INFO& object) {
+	const int layer = static_cast<int>(item->value) - 1;
+	return layer != object.layer && layer != object.effect_layer ? layer : -1;
 }
+int source_layer(const ui::SourceItems& items, const OBJECT_INFO& object) { return items.kind->value == ui::kSourceLayer ? other_layer(items.layer, object) : -1; }
+int obstacle_layer(const ui::ObstacleItems& items, const OBJECT_INFO& object) { return items.kind->value == ui::kObstacleLayer ? other_layer(items.layer, object) : -1; }
 
 SourceKind source_kind(int choice) {
 	switch (choice) {
@@ -66,7 +70,7 @@ std::vector<Track> used_tracks(FrameParams& base, const OBJECT_INFO& object) {
 		if (s.kind == SourceKind::Layer && source_layer(items, object) < 0) s.kind = SourceKind::None;
 		if (s.kind == SourceKind::None) continue;
 		s.timing = source_timing(items.timing->value);
-		const auto add = [&](const FILTER_ITEM_TRACK* item, float SourceParams::*part, double unit = 1.0) { list.push_back({ item, unit, nullptr, k, part }); };
+		const auto add = [&](const FILTER_ITEM_TRACK* item, float SourceParams::*part, double unit = 1.0) { list.push_back({ item, unit, nullptr, static_cast<size_t>(k), part }); };
 		if (s.kind == SourceKind::Edge) {
 			s.edge = source_edge(items.edge->value);
 		} else if (s.kind != SourceKind::Layer) {
@@ -97,6 +101,27 @@ std::vector<Track> used_tracks(FrameParams& base, const OBJECT_INFO& object) {
 		add(items.blur, &SourceParams::blur);
 		add(items.noise, &SourceParams::noise, 100.0);
 		add(items.noise_size, &SourceParams::noise_size);
+	}
+	for (int k = 0; k < std::min(ui.obstacle_count->value, kMaxObstacles); k++) {
+		const auto& items = ui.obstacle[k];
+		ObstacleParams& o = base.obstacles[static_cast<size_t>(k)];
+		const auto add = [&](const FILTER_ITEM_TRACK* item, float ObstacleParams::*side, double unit = 1.0) { list.push_back({ item, unit, nullptr, static_cast<size_t>(k), nullptr, side }); };
+		if (items.kind->value == ui::kObstacleLayer) {
+			if (obstacle_layer(items, object) < 0) continue;
+			o.kind = ObstacleKind::Layer;
+			o.invert = items.invert->value;
+		} else {
+			const bool box = items.kind->value == ui::kObstacleBox;
+			o.kind = box ? ObstacleKind::Box : ObstacleKind::Circle;
+			add(items.x, &ObstacleParams::x);
+			add(items.y, &ObstacleParams::y);
+			add(box ? items.width : items.size, &ObstacleParams::width);
+			if (box) {
+				add(items.height, &ObstacleParams::height);
+				add(items.angle, &ObstacleParams::angle);
+			}
+		}
+		add(items.slip, &ObstacleParams::slip, 100.0);
 	}
 	return list;
 }
@@ -162,7 +187,7 @@ SimSetup read_setup(const SCENE_INFO& scene, const Reader& reader, bool saving) 
 	return s;
 }
 
-Channel source_channel(int choice) { return choice == ui::kChannelLuma ? Channel::Luma : choice == ui::kChannelColor ? Channel::Color : Channel::Alpha; }
+Channel channel_of(int choice) { return choice == ui::kChannelLuma ? Channel::Luma : choice == ui::kChannelColor ? Channel::Color : Channel::Alpha; }
 
 } // namespace
 
@@ -176,7 +201,12 @@ std::vector<Layers::Use> used_layers(const FILTER_PROC_VIDEO& video) {
 		if (layer < 0) continue;
 		// ぼかすなら、粗い絵で足りる（sim/pictures.cpp の Stamp と同じ割合）
 		const bool steady = !Reader::moves(reader.text(items.blur));
-		uses.push_back({ k, layer, source_channel(items.channel->value), steady ? std::max(items.blur->value / 8.0, 1.0) : 1.0 });
+		uses.push_back({ k, layer, channel_of(items.channel->value), steady ? std::max(items.blur->value / 8.0, 1.0) : 1.0 });
+	}
+	for (int k = 0; k < std::min(ui.obstacle_count->value, kMaxObstacles); k++) {
+		const auto& items = ui.obstacle[k];
+		const int layer = obstacle_layer(items, *video.object);
+		if (layer >= 0) uses.push_back({ k, layer, channel_of(items.channel->value), 1.0, true });
 	}
 	return uses;
 }
@@ -189,9 +219,11 @@ std::shared_ptr<const Record> History::read(const FILTER_PROC_VIDEO& video, bool
 	setup.tint = std::any_of(uses.begin(), uses.end(), [](const Layers::Use& u) { return u.channel == Channel::Color; });
 	FrameParams base;
 	const std::vector<Track> tracks = used_tracks(base, *video.object);
+	setup.solid = std::any_of(base.obstacles.begin(), base.obstacles.end(), [](const ObstacleParams& o) { return o.kind != ObstacleKind::None; });
 	std::string text = reader.sections();
 	for (const auto& source : base.sources)
 		text += "|" + std::to_string(static_cast<int>(source.kind)) + "," + std::to_string(static_cast<int>(source.edge)) + "," + std::to_string(static_cast<int>(source.timing));
+	for (const auto& obstacle : base.obstacles) text += "|" + std::to_string(static_cast<int>(obstacle.kind)) + (obstacle.invert ? "!" : "");
 	std::vector<const Track*> moving;
 	for (const auto& t : tracks) {
 		const std::string value = reader.text(t.item);

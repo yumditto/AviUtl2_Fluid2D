@@ -81,12 +81,13 @@ private:
 // 計算シェーダーを1回動かす。StateScope の中で呼ぶ。終わると、使った画像を外す
 struct Dispatch {
 	ID3D11ComputeShader* shader = nullptr;
-	std::array<ID3D11Buffer*, 3> constants{};			  // b0〜b2
+	std::array<ID3D11Buffer*, 4> constants{};			  // b0〜b3
 	std::array<ID3D11ShaderResourceView*, 4> inputs{};	  // t0〜t3
 	ID3D11UnorderedAccessView* output = nullptr;		  // u0
 	UINT groups_x = 1, groups_y = 1;
 	std::array<ID3D11ShaderResourceView*, 4> pictures{};  // t4〜t7。発生源1〜4の絵
 	ID3D11UnorderedAccessView* output2 = nullptr;		  // u1
+	std::array<ID3D11ShaderResourceView*, 4> shapes{};	  // t8〜t11。障害物1〜4の形
 };
 void run(Device& device, const Dispatch& dispatch);
 
