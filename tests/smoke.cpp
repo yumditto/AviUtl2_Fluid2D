@@ -1009,23 +1009,6 @@ void test_groups(void* fluid) {
 	clear_cache();
 }
 
-// 確認用（v0.3.6 だけ）：「キャッシュを消す」で始まり、結果がログに出る
-void test_selfcheck(void* fluid) {
-	finish(kStart, fluid);
-	SetEnvironmentVariableW(L"F2D_CHECK", L"quick");
-	clear_cache();
-	const ULONGLONG end = GetTickCount64() + 150000;
-	while (!logged({ "確認が終わった。" }) && GetTickCount64() < end) {
-		MSG m;
-		while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
-		finish(kStart + 3, fluid);	// 動いている間も、ふつうに描ける
-		Sleep(20);
-	}
-	check(logged({ "確認が終わった。" }) && !logged({ "確認に失敗" }) && !logged({ "：0 フレーム中" }) && !logged({ "答えの種類 0" }), "確認が終わる");
-	for (const char* name : { "A 今のまま", "B 厳密な計算", "C 配列なし", "D 2つに分ける", "E 1回ごとに待つ", "F 今のまま、もう一度", "G 障害物なし" }) check(logged({ name, "違った数 0" }), name);
-	SetEnvironmentVariableW(L"F2D_CHECK", L"off");
-}
-
 // 過去の絵の記録、足りないときの帯、「事前計算」
 void test_past(void* fluid) {
 	constexpr int kFrame = kStart + 30;
@@ -1289,7 +1272,6 @@ bool run(const wchar_t* path, const std::wstring& name) {
 	test(L"groups", test_groups, EDIT_HANDLE::EDIT_STATE_EDIT);
 	test(L"past", test_past, EDIT_HANDLE::EDIT_STATE_EDIT);
 	test(L"times", test_times, EDIT_HANDLE::EDIT_STATE_EDIT);
-	test(L"selfcheck", test_selfcheck, EDIT_HANDLE::EDIT_STATE_EDIT);
 	check(found, "テストの名前");
 
 	auto* const button = item<FILTER_ITEM_BUTTON>(0, L"品質::キャッシュを消す");
@@ -1313,7 +1295,6 @@ bool run(const wchar_t* path, const std::wstring& name) {
 // 引数：DLL [テストの名前] [--log]
 int wmain(int argc, wchar_t** argv) {
 	SetConsoleOutputCP(CP_UTF8);
-	SetEnvironmentVariableW(L"F2D_CHECK", L"off");
 	const bool log = argc > 2 && std::wcscmp(argv[argc - 1], L"--log") == 0;
 	const bool ran = argc > 1 && run(argv[1], argc - (log ? 1 : 0) > 2 ? argv[2] : L"");
 	if (!ran || g_failed || log)

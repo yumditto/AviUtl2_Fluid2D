@@ -4,7 +4,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cwchar>
 #include <exception>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <string>
@@ -83,6 +85,7 @@ void clear(Instance& inst) {
 	inst.saving.reset();
 	std::wstring different = std::to_wstring(same.different);
 	if (same.different) different += L"（最初は " + std::to_wstring(same.first) + L" フレーム目）";
+	if (same.misread) different += L"。確かめるときに読み違えた数 " + std::to_wstring(same.misread);
 	// 別のレイヤーの過去の絵は、消すとまた描かれるまで作れないので残す
 	const auto& pictures = inst.layers.pictures;
 	const std::wstring kept = pictures.count() ? L"。別のレイヤーの絵 " + std::to_wstring(pictures.count()) + L" 枚 " + std::to_wstring(std::lround(pictures.bytes() / 1e6)) + L" MB は残した" : L"";
@@ -96,8 +99,17 @@ void report_differences(Instance& inst) {
 	for (const auto& d : inst.preview.simulation.fingerprint().take_differences()) {
 		constexpr int kMost = 20;
 		if (inst.reported++ >= kMost) continue;
-		log::warn(L"計算し直した結果が、前と違った：%d フレーム目（%lld 番目と %lld 番目の計算）。違う場所は、流速 %d・熱 %d・煙 %d（画面を64に分けた数。左から %d、上から %d）。使った物は、値が%ls、障害物の升目 %d・障害物の絵 %d・発生源の絵 %d",
-				  d.frame, d.before, d.now, d.places[F::kVelocity], d.places[F::kHeat], d.places[F::kSmoke], d.x + 1, d.y + 1, d.values ? L"違う" : L"同じ", d.places[F::kOpen], d.places[F::kShapes], d.places[F::kPictures]);
+		wchar_t place[128];
+		std::swprintf(place, std::size(place), L"違う場所は、流速 %d・熱 %d・煙 %d（画面を64に分けた数。左から %d、上から %d）", d.places[F::kVelocity], d.places[F::kHeat], d.places[F::kSmoke], d.x + 1, d.y + 1);
+		if (d.misread) {
+			log::info(L"計算のすぐあとに読んだ値が、もう一度読んだ値と違った：%d フレーム目（%lld 番目の計算）。%ls。計算した状態は1つなので、絵は変わらない", d.frame, d.now, place);
+			continue;
+		}
+		wchar_t again[128] = L"やり直しては確かめていない";
+		if (d.texels == 0) std::swprintf(again, std::size(again), L"もう一度計算しても、今の結果と同じ");
+		else if (d.texels > 0) std::swprintf(again, std::size(again), L"もう一度計算すると、今の結果と %d 画素違い、いちばん違う所は %.6g と %.6g", *d.texels, d.now_value, d.again_value);
+		log::warn(L"計算し直した結果が、前と違った：%d フレーム目（%lld 番目と %lld 番目の計算）。%ls。使った物は、値が%ls、障害物の升目 %d・障害物の絵 %d・発生源の絵 %d。%ls", d.frame, d.before, d.now, place,
+				  d.values ? L"違う" : L"同じ", d.places[F::kOpen], d.places[F::kShapes], d.places[F::kPictures], again);
 	}
 }
 

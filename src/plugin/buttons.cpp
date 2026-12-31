@@ -3,7 +3,6 @@
 #include "effects.h"
 #include "log.h"
 #include "precompute.h"
-#include "selfcheck.h"
 
 namespace f2d::buttons {
 
@@ -21,7 +20,6 @@ void on_precompute(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, LPC
 }
 void on_clear_cache(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, LPCWSTR) {
 	const EFFECT_HANDLE handle = edit->find_effect(object, effect);
-	selfcheck::start();
 	if (!handle || !clear_fluid(edit->get_effect_id(handle))) log::info(L"消すキャッシュはありません");
 }
 

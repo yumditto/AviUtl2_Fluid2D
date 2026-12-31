@@ -2,7 +2,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <utility>
+
+#include "sim/readback.h"
 
 namespace f2d::sim {
 
@@ -83,6 +86,42 @@ void Simulation::keep_in_memory(Device& device, int frame) {
 	states_.put_memory(frame, std::move(state));
 }
 
+// 結果が前と違ったフレームを、1つ前の状態からもう一度計算して、画素ごとに比べる。GPUを待つので、少しの回数だけ
+void Simulation::examine(Device& device, Fingerprint::Difference& d, Pictures* pictures) {
+	constexpr int kMost = 8;
+	const auto now = states_.vram().find(d.frame), from = states_.vram().find(d.frame - 1);
+	if (d.misread || d.texels) return;
+	d.texels = -1;
+	if (now == states_.vram().end() || from == states_.vram().end() || examined_++ >= kMost) return;
+	FluidState again;
+	std::wstring error;	 // 調べられないだけなので、続ける
+	if (!again.create(device, solver_->grid(), error) || !solver_->use(device, record_->setup, record_->at(d.frame), d.frame, pictures, error)) return;
+	solver_->step_frame(device, from->second, again);
+	int texels = 0;
+	for (const auto part : { &FluidState::smoke, &FluidState::tint, &FluidState::heat, &FluidState::velocity }) {
+		const Device::Texture &a = now->second.*part, &b = again.*part;
+		Pixels one, two;
+		if (!a.texture) continue;
+		if (!read_texture(device, a.texture.Get(), one, error) || !read_texture(device, b.texture.Get(), two, error)) return;
+		const bool first = texels == 0;
+		float most = -1.0f;
+		for (size_t i = 0; i < one.values.size(); i += one.channels) {
+			bool same = true;
+			for (size_t c = i; c < i + one.channels; c++) {
+				if (one.values[c] == two.values[c]) continue;
+				same = false;
+				if (const float away = std::abs(one.values[c] - two.values[c]); first && away > most) {
+					most = away;
+					d.now_value = one.values[c];
+					d.again_value = two.values[c];
+				}
+			}
+			if (!same) texels++;
+		}
+	}
+	d.texels = texels;
+}
+
 bool Simulation::advance(Device& device, std::shared_ptr<const Record> record, int frame, const CacheLimits& limits, std::wstring& error, double seconds, Pictures* pictures) {
 	const auto begin = std::chrono::steady_clock::now();
 	const auto late = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count() >= seconds; };
@@ -109,6 +148,7 @@ bool Simulation::advance(Device& device, std::shared_ptr<const Record> record, i
 		pacer_.submit(device);
 		computed_++;
 		fingerprint_.collect(device);
+		for (auto& d : fingerprint_.differences()) examine(device, d, pictures);
 		for (double ms = 0.0; clock_.take(device, ms);) times_.push_back(ms);
 	}
 	frame_ = at;

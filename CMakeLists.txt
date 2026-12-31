@@ -138,11 +138,6 @@ if(WIN32)
 		f2d_add_shader(${name} ${name})
 	endforeach()
 	f2d_add_shader(fingerprint_cs fingerprint_things_cs /D F2D_THINGS)
-	# 確認用（selfcheck.cpp）
-	f2d_add_shader(advect_smoke_cs smoke_gis_cs /D F2D_SOLID /Gis)
-	f2d_add_shader(advect_smoke_cs smoke_noarray_cs /D F2D_SOLID /D F2D_NO_ARRAY)
-	f2d_add_shader(advect_smoke_cs smoke_first_cs /D F2D_SOLID /D F2D_FIRST)
-	f2d_add_shader(advect_smoke_cs smoke_second_cs /D F2D_SOLID /D F2D_SECOND)
 	foreach(name ${F2D_SOLID_SHADERS})
 		f2d_add_shader(${name}_cs ${name}_solid_cs /D F2D_SOLID)
 	endforeach()
@@ -190,13 +185,12 @@ if(F2D_BUILD_PLUGIN)
 		src/plugin/overlay.cpp
 		src/plugin/precompute.cpp
 		src/plugin/redraw.cpp
-		src/plugin/selfcheck.cpp
 	)
 	set_target_properties(f2dplugin PROPERTIES OUTPUT_NAME ${F2D_PRODUCT} PREFIX "")
 	target_include_directories(f2dplugin PRIVATE src ${F2D_GENERATED})
 	# SDKのヘッダーの警告は出さない
 	target_include_directories(f2dplugin SYSTEM PRIVATE third_party/aviutl2_sdk)
-	target_link_libraries(f2dplugin PRIVATE f2dsim d3d11 dxgi gdi32 user32)
+	target_link_libraries(f2dplugin PRIVATE f2dsim dxgi gdi32 user32)
 endif()
 
 #----------------------------------------------------------------------

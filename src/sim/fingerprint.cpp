@@ -13,7 +13,6 @@ bool Fingerprint::prepare(Device& device) {
 	Fingerprint fresh;
 	fresh.report_ = report_;
 	fresh.turn_ = turn_;
-	fresh.keep_raw = keep_raw;
 	*this = std::move(fresh);
 	generation_ = device.generation();
 	std::wstring error;
@@ -32,9 +31,9 @@ bool Fingerprint::prepare(Device& device) {
 	return SUCCEEDED(device.device()->CreateBuffer(&d, nullptr, &sum_)) && SUCCEEDED(device.device()->CreateUnorderedAccessView(sum_.Get(), &v, &sum_view_));
 }
 
-// pass で読む画像の値を、sum_ に足す
-void Fingerprint::sum(Device& device, const ComPtr<ID3D11ComputeShader>& shader, Dispatch pass) {
-	uint32_t groups[4] = {};
+// pass で読む画像の値を、sum_ の first からの種類に足す
+void Fingerprint::sum(Device& device, const ComPtr<ID3D11ComputeShader>& shader, Dispatch pass, Part first) {
+	uint32_t groups[4] = { 0, 0, static_cast<uint32_t>(first) };
 	const auto cover = [&](const auto& views) {
 		for (ID3D11ShaderResourceView* view : views) {
 			ComPtr<ID3D11Resource> resource;
@@ -79,34 +78,55 @@ void Fingerprint::add(Device& device, int frame, const FluidState& state, const 
 	device.context()->ClearUnorderedAccessViewUint(sum_view_.Get(), zero);
 	Dispatch pass;
 	pass.inputs = { state.velocity.srv.Get(), state.heat.srv.Get(), state.smoke.srv.Get(), state.tint.srv.Get() };
-	sum(device, state_shader_, pass);
+	sum(device, state_shader_, pass, kVelocity);
 	if (solver) {
 		Dispatch things;
 		solver->add_things(things);
-		sum(device, things_shader_, things);
+		sum(device, things_shader_, things, kOpen);
 		w.values.things = solver->values();
 	}
+	sum(device, state_shader_, pass, kAgain);  // 同じ所（sum_）に続けて書くので、前の読み書きが終わってから動く
 	device.context()->CopyResource(w.buffer.Get(), sum_.Get());
 	waiting_.push_back(std::move(w));
 }
 
 void Fingerprint::compare(int frame, const Values& values) {
+	constexpr size_t kPlaces = kAcross * kAcross;
+	// a の from の種類と、b の to の種類を比べて、違った場所を d に足す
+	const auto compare = [](const Values& a, int from, const Values& b, int to, Difference& d) {
+		int& count = d.places[static_cast<size_t>(from % kAgain)];
+		for (size_t i = 0; i < kPlaces; i++) {
+			if (a.gpu[static_cast<size_t>(from) * kPlaces + i] == b.gpu[static_cast<size_t>(to) * kPlaces + i]) continue;
+			if (from % kAgain < kOpen && d.places[kVelocity] + d.places[kHeat] + d.places[kSmoke] == 0) {
+				d.x = static_cast<int>(i % kAcross);
+				d.y = static_cast<int>(i / kAcross);
+			}
+			count++;
+		}
+	};
+	const auto differs = [](const Difference& d) { return d.places[kVelocity] + d.places[kHeat] + d.places[kSmoke] > 0; };
+	Difference read;
+	read.frame = frame;
+	read.before = read.now = values.turn;
+	read.misread = true;
+	for (int part = kVelocity; part < kOpen; part++) compare(values, part, values, kAgain + part, read);
+	if (differs(read)) {
+		report_.misread++;
+		differences_.push_back(read);
+	}
 	const auto [seen, added] = seen_.try_emplace(frame, values);
 	if (added) return;
 	const Values& before = seen->second;
 	report_.compared++;
-	Difference d{ frame, before.turn, values.turn };
-	for (int part = 0; part < kParts; part++)
-		for (int i = 0; i < kAcross * kAcross; i++) {
-			const size_t k = static_cast<size_t>(part * kAcross * kAcross + i);
-			if (before.gpu[k] == values.gpu[k]) continue;
-			if (part < kOpen && d.places[kVelocity] + d.places[kHeat] + d.places[kSmoke] == 0) {
-				d.x = i % kAcross;
-				d.y = i / kAcross;
-			}
-			d.places[static_cast<size_t>(part)]++;
-		}
-	if (d.places[kVelocity] + d.places[kHeat] + d.places[kSmoke] == 0) {
+	Difference d;
+	d.frame = frame;
+	d.before = before.turn;
+	d.now = values.turn;
+	for (int part = kVelocity; part < kAgain; part++) {
+		const int from = part < kOpen ? kAgain + part : part;
+		compare(before, from, values, from, d);
+	}
+	if (!differs(d)) {
 		wrong_.erase(frame);
 		return;
 	}
@@ -126,8 +146,7 @@ void Fingerprint::collect(Device& device, bool wait) {
 		if (SUCCEEDED(hr)) {
 			std::memcpy(w.values.gpu.data(), m.pData, sizeof(Values::gpu));
 			device.context()->Unmap(w.buffer.Get(), 0);
-			if (keep_raw) raw.push_back({ w.frame, w.values });
-			else compare(w.frame, w.values);
+			compare(w.frame, w.values);
 			spare_.push_back(std::move(w.buffer));
 		}
 		waiting_.pop_front();

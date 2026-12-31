@@ -356,7 +356,22 @@ void test_fingerprint(ID3D11Device* d3d) {
 	f.drop_from(1);
 	add(1, 5);
 	f.collect(device, true);
-	CHECK(f.report().compared == 5);
+	CHECK(f.report().compared == 5 && f.report().misread == 0);
+	// 控えの煙の1画素を変えると、次のフレームから結果が変わる。見つけてすぐ、もう一度計算して見比べる（今の計算どうしは同じ）
+	Simulation broken;
+	const auto record = std::make_shared<const Record>(small_record());
+	const CacheLimits few{ 0, 0.0, 1e9 }, many;	 // few は、VRAMに2フレームだけ残す
+	CHECK(ok(broken.advance(device, record, 40, few, error), error) && broken.cached().memory().count(30) == 1);
+	if (broken.cached().memory().count(30) == 0) return;
+	const uint16_t thick[4] = { 0x3c00, 0, 0, 0 };
+	copy.copy_from(device, broken.cached().memory().at(30));
+	device.context()->UpdateSubresource(copy.smoke.texture.Get(), 0, &box, thick, 8, 0);
+	broken.cached().memory().at(30).copy_from(device, copy);
+	CHECK(ok(broken.advance(device, record, 31, many, error), error));
+	broken.fingerprint().collect(device, true);
+	CHECK(ok(broken.advance(device, record, 32, many, error), error));
+	const auto wrong = broken.fingerprint().take_differences();
+	CHECK(wrong.size() == 1 && wrong[0].frame == 31 && !wrong[0].misread && wrong[0].texels == 0);
 }
 
 // 待つ時間を過ぎたら途中で止め、続きから進む。着いた絵は、一度に計算したときと同じ

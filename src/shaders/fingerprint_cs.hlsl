@@ -5,16 +5,17 @@
 Texture2D<float2> open : register(t3);
 Texture2D<float4> pictures[4] : register(t4);
 Texture2D<float> shapes[4] : register(t8);
-static const uint kFirst = 3;  // 何種類目から書くか
 #else
 Texture2D<float2> velocity : register(t0);
 Texture2D<float2> heat : register(t1);
 Texture2D<float4> smoke : register(t2);
 Texture2D<float4> tint : register(t3);	// ないときは0が読まれる
-static const uint kFirst = 0;
 #endif
 RWByteAddressBuffer result : register(u0);
-cbuffer Range : register(b2) { uint2 groups; };	 // 呼ぶ組の数。どの画像も入る、いちばん大きい範囲
+cbuffer Range : register(b2) {
+	uint2 groups;  // 呼ぶ組の数。どの画像も入る、いちばん大きい範囲
+	uint first;	   // 何種類目から書くか
+};
 
 static const uint kAcross = 8;	// 画面を横と縦にいくつに分けるか
 groupshared uint3 parts[64];
@@ -45,7 +46,7 @@ void csmain(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index
 	uint3 sum = 0;
 	for (uint i = 0; i < 64; i++) sum += parts[i];
 	const uint2 place = group.xy * kAcross / groups;
-	const uint at = ((kFirst * kAcross + place.y) * kAcross + place.x) * 4, next = kAcross * kAcross * 4;
+	const uint at = ((first * kAcross + place.y) * kAcross + place.x) * 4, next = kAcross * kAcross * 4;
 	uint before;
 	result.InterlockedAdd(at, sum.x, before);
 	result.InterlockedAdd(at + next, sum.y, before);

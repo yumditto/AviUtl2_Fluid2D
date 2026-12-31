@@ -9,14 +9,12 @@
 #include "effects.h"
 #include "items.h"
 #include "precompute.h"
-#include "selfcheck.h"
 
 // ここでは効果を動かさないので、ボタンから呼ぶ物だけ置く
 namespace f2d {
 bool clear_fluid(int64_t) { return false; }
 bool is_fluid(int64_t) { return false; }
 void precompute::toggle(EDIT_SECTION&, OBJECT_HANDLE, int64_t) {}
-void selfcheck::start() {}
 } // namespace f2d
 
 namespace {
