@@ -104,6 +104,7 @@ void check_order(ID3D11Device* d3d, const Record& params);
 // gpu_motion_tests.cpp
 void test_motion_wind(ID3D11Device* d3d);
 void test_motion_edge(ID3D11Device* d3d);
+void test_motion_fields(ID3D11Device* d3d);
 void test_motion_lift(ID3D11Device* d3d);
 void test_motion_decay(ID3D11Device* d3d);
 void test_motion_eddies(ID3D11Device* d3d);
@@ -113,6 +114,9 @@ void test_motion_order_solid(ID3D11Device* d3d);
 void test_motion_extreme(ID3D11Device* d3d);
 void test_motion_long(ID3D11Device* d3d);
 void test_motion_tunnel(ID3D11Device* d3d);
+void test_fine(ID3D11Device* d3d);
+void test_fine_order(ID3D11Device* d3d);
+void test_fine_extreme(ID3D11Device* d3d);
 
 // gpu_solid_tests.cpp
 void test_solid_pressure(ID3D11Device* d3d);

@@ -1,4 +1,4 @@
-// 流れを動かす力（上がる力・重さ・風・渦・乱流）が、1回の計算でどれだけか
+// 流れを動かす力（上がる力・重さ・風・渦・乱流・力の場）が、1回の計算でどれだけか
 #pragma once
 #include <array>
 #include <cstdint>
@@ -7,6 +7,16 @@
 #include "core/params.h"
 
 namespace f2d {
+
+// 1つの力の場。motion.hlsli の Field と同じ並び
+struct Field {
+	float x = 0.0f, y = 0.0f;		  // 真ん中（画面の左上からの px）
+	float way_x = 0.0f, way_y = 0.0f;  // Wind の吹く向き
+	float reach = 0.0f;				  // 半径（px）。Wind は帯の太さの半分
+	float edge = 0.0f;				  // 縁から内側へ、薄くなる幅（px）
+	float power = 0.0f;				  // Swirl は、薄くならなければ縁で出る速さ、Wind は帯の中の速さ（px/秒）。Push は真ん中で膨らむ割合（1/秒）
+	int kind = 0;					  // ForceKind。Pull は、マイナスの Push にする
+};
 
 // motion.hlsli の Motion と同じ並び。位置は画面の左上からの px
 struct Motion {
@@ -22,9 +32,11 @@ struct Motion {
 	float detail = 0.0f;				 // 半分ずつの大きさの模様を、いくつ重ねるか
 	uint32_t seed = 0;
 	float inside = 0.0f;				 // 煙の中だけを乱すなら1
-	float unused[2] = {};
+	int pushing = 0;					 // 煙と熱を押しのける場（強さがプラスの Push）があるなら1
+	float unused = 0.0f;
+	std::array<Field, kMaxForces> fields{};
 };
-static_assert(sizeof(Motion) == 80);
+static_assert(sizeof(Motion) == 80 + 32 * kMaxForces);
 
 // frame（始まりが0）の計算の、step 回目（0から）
 Motion make_motion(const SimSetup& setup, const Grid& grid, const FrameParams& params, int frame, int step);

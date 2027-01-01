@@ -57,6 +57,8 @@ float2 way_to(float2 a, float2 b) {
 }
 // 升目の位置 p を、画面の左上からの px にする
 float2 to_screen(float2 p) { return (p - origin) * cell; }
+// つながる端で、1周する長さ（px）。つながらない向きは0
+float2 around_px() { return low == kLoop ? float2(cells) * cell : 0.0; }
 // 辺の番号。つながる端では、いちばん右（下）の辺は、いちばん左（上）と同じ物
 int2 face(int2 c) { return low == kLoop && c == cells ? 0 : c; }
 // 壁の上の辺を、横切る流速は0
@@ -93,12 +95,29 @@ float2 trace(Texture2D<float2> image, float2 p, float time) {
 	const float2 middle = inside(p + velocity_at(image, p) * (0.5 * k));
 	return inside(p + velocity_at(image, middle) * k);
 }
-// 同じことを、風と一緒に動く所から見て求める。流れの模様は風に乗って動くので、風が速いとき、止まった所から見た途中の位置では、
-// 模様の別の所を読んでしまう（細かい波が育って、煙の縁がくしの歯のようになった）
+// 細かい波を除いた、なめらかな流速（gentle_cs が作る。升目の真ん中の値）
+Texture2D<float2> gentle : register(t12);
+float2 gentle_at(float2 p) {
+	p -= 0.5;
+	p = low == kLoop ? p : clamp(p, 0.0, float2(cells - 1));
+	const int2 i = int2(floor(p)), a = around(i, cells), b = low == kLoop ? around(i + 1, cells) : min(i + 1, cells - 1);
+	return blend(gentle[a], gentle[int2(b.x, a.y)], gentle[int2(a.x, b.y)], gentle[b], p - float2(i));
+}
+// trace と同じことを、まわりの流れと一緒に動く所から見て求める。細かい渦や波は、まわりの流れに乗って動く。速く流れる所では、
+// 止まった所から見た途中の位置で、波の別の所を読んでしまう（波が育って、煙の縁がくしの歯のようになった）
+// なめらかな流れで大きく戻ってから、残りの細かい流れの分だけ戻る。1回に升目半分より遅い所では、trace と同じ（重くしないため）
 float2 drift(Texture2D<float2> image, float2 p, float time) {
-	const float2 blown = wind * time / cell, from = time < 0.0 ? inside(p + blown) : p;
-	const float2 middle = inside(from + (velocity_at(image, from) * time / cell - blown) * 0.5);
-	return inside(from + velocity_at(image, middle) * time / cell - (time < 0.0 ? blown : 0.0));
+	const float2 k = time / cell, near_way = velocity_at(image, p) * k;
+	const float along = smoothstep(0.5, 1.0, length(near_way));	 // どれだけ、流れと一緒に動くか。急に切り替えると、わずかな差が広がる
+	float2 end;
+	[branch] if (along <= 0.0) end = p + velocity_at(image, inside(p + near_way * 0.5)) * k;
+	else {
+		const float2 slow = gentle_at(inside(p + gentle_at(p) * 0.5 * k)) * along * k;
+		const float2 from = time < 0.0 ? inside(p + slow) : p;
+		const float2 middle = inside(from + (velocity_at(image, from) - gentle_at(from) * along) * 0.5 * k);
+		end = from + (velocity_at(image, middle) - gentle_at(middle) * along) * k + (time < 0.0 ? 0.0 : slow);
+	}
+	return inside(end);
 }
 
 #endif

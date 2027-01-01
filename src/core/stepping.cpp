@@ -41,6 +41,9 @@ int needed_by(const ObstacleParams& o, double cell) {
 	return static_cast<int>(std::ceil(std::min(moved / (cell * 2.0), 1000.0)));
 }
 
+// 「高品質」は、2回を1組にして計算する
+int paired(const SimSetup& p, int substeps) { return p.fine ? (substeps + 1) / 2 * 2 : substeps; }
+
 // 風は、1回に升目3つより大きく吹くと、発生源を通り過ぎるときの力が1回ごとの塊になる（発生源が速く動くときと同じ）
 int needed_by_wind(double wind, double time, double cell) { return static_cast<int>(std::ceil(std::min(std::abs(wind) * time / (cell * 3.0), 1000.0))); }
 
@@ -49,7 +52,7 @@ int needed_by_wind(double wind, double time, double cell) { return static_cast<i
 Stepping make_stepping(const SimSetup& p) {
 	Stepping s;
 	s.frame_time = static_cast<double>(std::max(p.scale, 1)) / std::max(p.rate, 1);
-	s.substeps = p.substeps > 0 ? p.substeps : enough_for(s.frame_time);
+	s.substeps = paired(p, p.substeps > 0 ? p.substeps : enough_for(s.frame_time));
 	s.flow_time = s.frame_time;
 	s.dt = s.flow_time / s.substeps;
 	s.preroll = static_cast<int>(std::lround(std::max(p.preroll, 0.0) / s.frame_time));
@@ -65,7 +68,7 @@ Stepping make_stepping(const SimSetup& p, const FrameParams& frame) {
 	int needed = std::max(least, needed_by_wind(frame.wind, s.flow_time, p.cell));
 	for (const SourceParams& source : frame.sources) needed = std::max(needed, needed_by(source, p.cell));
 	for (const ObstacleParams& obstacle : frame.obstacles) needed = std::max(needed, needed_by(obstacle, p.cell));
-	s.substeps = std::min(needed, most);
+	s.substeps = paired(p, std::min(needed, most));
 	s.dt = s.flow_time / s.substeps;
 	return s;
 }

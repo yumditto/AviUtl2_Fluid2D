@@ -18,8 +18,36 @@ constexpr double kSwirl = 60.0;		  // 渦100のときの、渦を強める力（
 constexpr double kStir = 5000.0;	  // 乱れ100のときの加速（px/秒²）
 constexpr double kViscosity = 5000.0;  // 粘り100のときの動粘性率（px²/秒）
 constexpr double kDiffusion = 2000.0;  // 広がり100のときの拡散係数（px²/秒）
+constexpr double kField = 500.0;	   // 力の場の強さ100%のときの、流れの速さ（px/秒）
 
 float f(double v) { return static_cast<float>(v); }
+
+Field make_field(const SimSetup& setup, const Grid& grid, const ForceParams& p) {
+	Field field;
+	if (p.kind == ForceKind::None) return field;
+	const bool flat = p.kind == ForceKind::Pull || p.kind == ForceKind::Push;
+	const double reach = std::max(p.size * 0.5, grid.cell), edge = std::max(reach * std::clamp(static_cast<double>(p.blur), 0.0, 1.0), std::min(grid.cell, reach));
+	// 縁が薄くなる幅を変えても、いちばん速い所（押し出しと引き寄せは縁）の速さが同じになるようにする
+	constexpr int kParts = 256;
+	double sum = 0.0, most = 0.0;  // 濃さ×半径の、真ん中から縁までの合計と、いちばん大きい値。半径は、縁を1とする
+	for (int i = 0; i < kParts; i++) {
+		const double r = (i + 0.5) / kParts, t = std::clamp((r - 1.0) * reach / edge + 1.0, 0.0, 1.0), here = (1.0 - t * t * (3.0 - 2.0 * t)) * r;
+		sum += here / kParts;
+		most = std::max(most, here);
+	}
+	double power = p.strength * kField;
+	if (flat) power *= (p.kind == ForceKind::Pull ? -1.0 : 1.0) / (sum * reach);
+	if (p.kind == ForceKind::Swirl) power /= most;
+	field.x = f(p.x + setup.width * 0.5);
+	field.y = f(p.y + setup.height * 0.5);
+	field.way_x = f(std::cos(p.direction * kRadian));
+	field.way_y = f(std::sin(p.direction * kRadian));
+	field.reach = f(reach);
+	field.edge = f(edge);
+	field.power = f(power);
+	field.kind = static_cast<int>(flat ? ForceKind::Push : p.kind);
+	return field;
+}
 
 } // namespace
 
@@ -59,6 +87,10 @@ Motion make_motion(const SimSetup& setup, const Grid& grid, const FrameParams& p
 	m.detail = f(p.turb_detail);
 	m.seed = static_cast<uint32_t>(std::lround(p.turb_seed));
 	m.inside = p.turb_inside ? 1.0f : 0.0f;
+	for (size_t k = 0; k < kMaxForces; k++) {
+		m.fields[k] = make_field(setup, grid, p.forces[k]);
+		if (m.fields[k].kind == static_cast<int>(ForceKind::Push) && m.fields[k].power > 0.0f) m.pushing = 1;
+	}
 	return m;
 }
 

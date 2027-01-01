@@ -1,6 +1,7 @@
 // 煙を流し、消えた分を引いて、発生源の煙を足す
 // 流れをさかのぼった位置の、まわりの16個を3次で混ぜる。いちばん近い4つの値は超えさせない
 #include "sources.hlsli"
+#include "motion.hlsli"
 #include "solids.hlsli"
 Texture2D<float2> velocity : register(t0);
 Texture2D<float4> smoke : register(t1);	 // 発生源1〜4の煙の量
@@ -49,10 +50,11 @@ void csmain(uint3 id : SV_DispatchThreadID) {
 	const float2 p = (float2(id.xy) + 0.5) * texel / cell;
 	const float2 from = travel(velocity, p, -dt), carried = way_to(from, p) * cell;
 	const float2 at = clear_of_solids(from, 1.5 * texel.x) * cell / texel;	// 縁に近すぎると、障害物の中の画素も混ざって、縁に点々が出る
-	float4 v = smoke_at(smoke, at, int2(count)) * smoke_keep;
+	const float left = smoke_keep * field_keep(to_screen(p), around_px(), dt);	// 消えずに残る割合
+	float4 v = smoke_at(smoke, at, int2(count)) * left;
 #ifdef F2D_TINT
 	const float4 tinted = float4(has_color(0), has_color(1), has_color(2), has_color(3));
-	float3 color = max(smoke_at(tint, at, int2(count)).rgb * smoke_keep, 0.0);
+	float3 color = max(smoke_at(tint, at, int2(count)).rgb * left, 0.0);
 #endif
 	for (uint k = 0; k < 4; k++) {
 		const float4 source = emitted_at(k, p, texel.x, carried);

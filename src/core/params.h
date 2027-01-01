@@ -8,6 +8,7 @@ namespace f2d {
 
 constexpr int kMaxSources = 4;
 constexpr int kMaxObstacles = 4;
+constexpr int kMaxForces = 4;
 
 // 画面の端の扱い（シェーダーの low・high と同じ値）
 enum class Border { Open = 0, Wall = 1, Loop = 2 };	 // 流れ出る、壁、反対側へつながる
@@ -28,6 +29,7 @@ struct SimSetup {
 	Borders borders;
 	bool tint = false;				  // 絵の色を使う発生源があるか（煙の色の画像を、状態に足す）
 	bool solid = false;				  // 障害物があるか（どれかのフレームにあれば true）
+	bool fine = false;				  // 「計算の質」が「高品質」か
 
 	bool operator==(const SimSetup&) const = default;
 };
@@ -82,6 +84,20 @@ struct ObstacleParams {
 	bool operator==(const ObstacleParams&) const = default;
 };
 
+enum class ForceKind { None = 0, Pull, Push, Swirl, Wind };	 // 引き寄せ、押し出し、渦巻き、風の帯
+
+// 力の場。見えないまま、まわりの空気を動かす
+struct ForceParams {
+	ForceKind kind = ForceKind::None;
+	float x = 0.0f, y = 0.0f;
+	float size = 300.0f;	  // 直径。Wind は帯の太さ
+	float strength = 1.0f;	  // 強さ（1 = 100%）。マイナスは逆向き
+	float direction = 0.0f;	  // Wind だけ。吹く向き
+	float blur = 0.5f;		  // 縁から内側へ、どれだけを薄くなる幅にするか（1 = 100%）
+
+	bool operator==(const ForceParams&) const = default;
+};
+
 // フレームごとに変わってよい値（移動や中間点を付けられる項目）
 struct FrameParams {
 	double speed = 1.0;		// 速さ（1 = 100%）。0なら止まる
@@ -99,6 +115,7 @@ struct FrameParams {
 	bool turb_inside = true;  // 煙の中だけを乱す
 	std::array<SourceParams, kMaxSources> sources = { SourceParams{ SourceKind::Point } };
 	std::array<ObstacleParams, kMaxObstacles> obstacles;
+	std::array<ForceParams, kMaxForces> forces;
 	// 前のフレームからのつながり（link_motion が入れる）
 	double clock = 0.0;		 // 流れの時計が、このフレームの終わりに、始まりからの時間よりどれだけ進んでいるか（秒）。「速さ」が100%なら0
 	double turb_clock = 0.0;  // 乱流の模様の時計も同じ。「変化」も100%なら0

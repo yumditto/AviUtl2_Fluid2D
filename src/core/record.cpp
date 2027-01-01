@@ -56,6 +56,10 @@ void settle(FrameParams& p, bool first) {
 		p.turb_inside = initial.turb_inside;
 		p.turb_clock = 0.0;
 	}
+	for (ForceParams& force : p.forces) {
+		if (force.strength == 0.0f) force = {};
+		if (force.kind != ForceKind::Wind) force.direction = ForceParams{}.direction;
+	}
 }
 
 bool drifts(const FrameParams& p) { return p.speed != 1.0 || (p.turbulence != 0.0 && p.turb_change != 1.0); }

@@ -55,6 +55,7 @@ if(WIN32)
 		advect_smoke_cs
 		advect_tint_cs
 		advect_velocity_cs
+		advect_velocity_fine_cs
 		blur_cs
 		correct_heat_cs
 		correct_velocity_cs
@@ -63,6 +64,7 @@ if(WIN32)
 		emit_cs
 		fingerprint_cs
 		force_cs
+		gentle_cs
 		mg_coarse_cs
 		mg_prolong_cs
 		mg_restrict_cs
@@ -81,6 +83,7 @@ if(WIN32)
 		advect_smoke
 		advect_tint
 		advect_velocity
+		advect_velocity_fine
 		blur
 		correct_heat
 		correct_velocity
@@ -144,6 +147,9 @@ if(WIN32)
 	endforeach()
 	f2d_add_shader(fingerprint_cs fingerprint_things_cs /D F2D_THINGS)
 	f2d_add_shader(blur_cs blur_flow_cs /D F2D_FLOW)
+	f2d_add_shader(gentle_cs gentle_across_cs /D F2D_ACROSS)
+	f2d_add_shader(project_cs project_fine_cs /D F2D_FINE)
+	f2d_add_shader(project_cs project_fine_solid_cs /D F2D_FINE /D F2D_SOLID)
 	foreach(name ${F2D_SOLID_SHADERS})
 		f2d_add_shader(${name}_cs ${name}_solid_cs /D F2D_SOLID)
 	endforeach()

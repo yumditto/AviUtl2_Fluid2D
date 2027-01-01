@@ -1,4 +1,5 @@
-// 升目ごとの、出ていく量と入る量の差（圧力の式の右辺）。発生源の「放射」の分だけ、膨らむようにする
+// 升目ごとの、出ていく量と入る量の差（圧力の式の右辺）。発生源の「放射」と、力の場の「押し出し」の分だけ膨らみ、「引き寄せ」の分だけ縮むようにする
+#include "motion.hlsli"
 #include "sources.hlsli"
 #include "solids.hlsli"
 Texture2D<float2> velocity : register(t0);
@@ -26,5 +27,6 @@ void csmain(uint3 id : SV_DispatchThreadID) {
 #endif
 	for (uint k = 0; k < 4; k++)
 		if (sources[k].expand != 0.0) sum -= sources[k].expand * mask_at(k, float2(c) + 0.5, size) * room;
+	for (uint n = 0; n < 4; n++) sum -= field_growth(n, to_screen(float2(c) + 0.5), around_px()) * room;
 	result[c] = sum;
 }

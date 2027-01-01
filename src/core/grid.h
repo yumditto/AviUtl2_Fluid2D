@@ -20,6 +20,7 @@ struct Grid {
 	Borders borders;
 	bool tint = false;	// 煙の色の画像も持つか
 	bool solid = false;	 // 障害物があるか
+	bool fine = false;	 // 「高品質」で計算するか
 
 	bool operator==(const Grid&) const = default;
 };
@@ -29,6 +30,7 @@ inline Grid make_grid(const SimSetup& s) {
 	Grid g = make_grid(s.width, s.height, s.cell, s.texel, s.borders);
 	g.tint = s.tint;
 	g.solid = s.solid;
+	g.fine = s.fine;
 	return g;
 }
 

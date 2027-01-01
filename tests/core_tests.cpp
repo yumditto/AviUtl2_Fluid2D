@@ -254,6 +254,17 @@ void test_motion() {
 	CHECK(make_stepping(setup, fast).substeps == 8);
 	fast.sources[0].kind = SourceKind::Edge;
 	CHECK(make_stepping(setup, fast).substeps == 4);
+	// 「高品質」は、いつも2回で1組
+	setup.fine = true;
+	CHECK(make_stepping(setup, fast).substeps == 4);
+	fast.sources[0].kind = SourceKind::Point;
+	fast.sources[0].dx = -60.0f;
+	CHECK(make_stepping(setup, fast).substeps == 6);
+	fast.sources[0].kind = SourceKind::Edge;
+	setup.substeps = 3;
+	CHECK(make_stepping(setup, fast).substeps == 4 && make_stepping(setup).substeps == 4 && std::abs(make_stepping(setup, fast).dt * 4 - make_stepping(setup, fast).frame_time) < 1e-12);
+	setup.substeps = 0;
+	setup.fine = false;
 	// 風が速いフレームも細かくする
 	fast.wind = 700.0;
 	CHECK(make_stepping(setup, fast).substeps == 4);
@@ -392,6 +403,12 @@ void test_clocks() {
 	FrameParams plain;
 	plain.turbulence = plain.wind = plain.buoyancy = 0.0;
 	CHECK(p == plain);
+	p.forces[1] = { ForceKind::Push, 10.0f, 20.0f, 30.0f, 0.0f, 40.0f, 0.1f };
+	settle(p, false);
+	CHECK(p == plain);
+	p.forces[1] = { ForceKind::Push, 10.0f, 20.0f, 30.0f, 1.0f, 40.0f, 0.1f };
+	settle(p, false);
+	CHECK(p.forces[1].x == 10.0f && p.forces[1].direction == 0.0f);
 
 	// 風の変わった分
 	Record w;

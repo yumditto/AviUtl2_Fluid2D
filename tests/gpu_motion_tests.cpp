@@ -138,25 +138,105 @@ void test_motion_wind(ID3D11Device* d3d) {
 // 風の中で上がる煙の縁が、くしの歯のようにならないか。隣り合う升目で行ったり来たりする流速が、流れの向きの変わり方に比べて小さいかを見る
 void test_motion_edge(ID3D11Device* d3d) {
 	Gpu gpu(d3d);
-	for (const double wind : { 400.0, 1000.0 }) {
-		Record r = small_record();
-		r.setup.width = 640;
-		r.setup.rate = 30;
-		calm(r).frames[0].wind = wind;
-		auto& s = r.frames[0].sources[0];
-		s.x = -250.0f, s.y = 60.0f, s.noise = 0.0f;
-		Simulation simulation;
-		const Pixels v = read(gpu.device, gpu.run(simulation, r, 40).state().velocity);
+	// 縦の流れのうち、3升目までの細かい波の割合
+	const auto ripple = [&](const Record& r, int frame) {
+		Simulation s;
+		const Pixels v = read(gpu.device, gpu.run(s, r, frame).state().velocity);
 		double rough = 0.0, all = 0.0;
 		for (UINT y = 0; y < v.height; y++)
 			for (UINT x = 3; x + 3 < v.width; x++) {
-				// 3升目までの細かい波だけを残す（なめらかな変わり方は、ほとんど消える）
+				// 細かい波だけを残す（なめらかな変わり方は、ほとんど消える）
 				const double wave = (v.at(x - 2, y, 1) - 4.0 * v.at(x - 1, y, 1) + 6.0 * v.at(x, y, 1) - 4.0 * v.at(x + 1, y, 1) + v.at(x + 2, y, 1)) / 16.0;
 				rough += wave * wave;
 				all += v.at(x, y, 1) * v.at(x, y, 1);
 			}
-		std::printf("風 %.0f px/秒の煙：細かい波は、縦の流れの %.3f%%\n", wind, std::sqrt(rough / all) * 100.0);
-		CHECK(std::sqrt(rough / all) < 0.004);  // 直す前は、400で9%、1000で0.6%
+		return std::sqrt(rough / all);
+	};
+	Record r = small_record();
+	r.setup.width = 640;
+	r.setup.rate = 30;
+	auto& s = calm(r).frames[0].sources[0];
+	s.x = -250.0f, s.y = 60.0f, s.noise = 0.0f;
+	for (const double wind : { 400.0, 1000.0 }) {
+		r.frames[0].wind = wind;
+		const double rough = ripple(r, 40);
+		std::printf("風 %.0f px/秒の煙：細かい波は、縦の流れの %.3f%%\n", wind, rough * 100.0);
+		CHECK(rough < 0.004);  // 直す前は、400で9%、1000で0.6%
+	}
+	// 止まった空気の中の、速い帯
+	r.setup.rate = 60;
+	r.setup.preroll = 0.5;
+	r.frames[0].wind = 0.0;
+	r.frames[0].forces[0] = { ForceKind::Wind, 0.0f, 20.0f, 120.0f, 1.0f, 0.0f, 0.5f };
+	s.x = -260.0f, s.y = 20.0f, s.speed = 0.0f;
+	for (const bool fine : { false, true }) {
+		r.setup.fine = fine;
+		const double rough = ripple(r, 30);
+		std::printf("風の帯の中の煙（%s）：細かい波は、縦の流れの %.3f%%\n", fine ? "高品質" : "標準", rough * 100.0);
+		CHECK(rough < 0.01);  // 直す前は9%
+	}
+}
+
+// 力の場：決めた場所の速さが、式のとおりになる。つながる端をまたいでも同じ
+void test_motion_fields(ID3D11Device* d3d) {
+	Gpu gpu(d3d);
+	// 画面の真ん中から (x, y) の所の流速（axis の向き）
+	const auto at = [](const Record& r, const Pixels& v, double x, double y, UINT axis) {
+		const Grid g = make_grid(r.setup);
+		const double i = (x + r.setup.width * 0.5) / g.cell_x + g.left - (axis == 0 ? 0.0 : 0.5), k = (y + r.setup.height * 0.5) / g.cell_y + g.top - (axis == 0 ? 0.5 : 0.0);
+		return static_cast<double>(v.at(static_cast<UINT>(std::lround(i)), static_cast<UINT>(std::lround(k)), axis));
+	};
+	const auto flow = [&](const Record& r, int frame) {
+		Simulation s;
+		return read(gpu.device, gpu.run(s, r, frame).state().velocity);
+	};
+	const auto near_to = [](double value, double want, double part) { return std::abs(value - want) < std::abs(want) * part; };
+	// 渦巻き：円盤のように回る。プラスは時計回り
+	constexpr double peak = 500.0 * 0.5 / 0.5402;	 // いちばん速い所（半径の58%）が500になるときの、半径の半分の所の速さ
+	for (const float sign : { 1.0f, -1.0f }) {
+		Record r = empty_record();
+		r.frames[0].forces[0] = { ForceKind::Swirl, 0.0f, 0.0f, 120.0f, sign, 0.0f, 0.5f };
+		const Pixels v = flow(r, 60);
+		std::printf("渦巻き：右へ30pxで縦 %.0f、上へ30pxで横 %.0f、外の右へ80pxで縦 %.0f px/秒（式は%.0f）\n", at(r, v, 30.0, 0.0, 1), at(r, v, 0.0, -30.0, 0), at(r, v, 80.0, 0.0, 1), sign * peak);
+		CHECK(near_to(at(r, v, 30.0, 0.0, 1), sign * peak, 0.18) && near_to(at(r, v, 0.0, -30.0, 0), sign * peak, 0.18) && std::abs(at(r, v, 80.0, 0.0, 1)) < 20.0);
+	}
+	// 風の帯：帯の中だけが、決めた速さで吹く
+	{
+		Record r = empty_record();
+		r.setup.borders = kLoops;
+		r.frames[0].forces[2] = { ForceKind::Wind, 0.0f, 40.0f, 60.0f, 0.5f, 180.0f, 0.5f };
+		const Pixels v = flow(r, 60);
+		std::printf("風の帯：真ん中で横 %.0f（式は-250）、帯の外で %.0f px/秒\n", at(r, v, 50.0, 40.0, 0), at(r, v, 50.0, -40.0, 0));
+		CHECK(near_to(at(r, v, 50.0, 40.0, 0), -250.0, 0.05) && std::abs(at(r, v, 50.0, -40.0, 0)) < 5.0);
+	}
+	// 押し出しと引き寄せ：縁で、外か内へ、決めた速さで動く。薄くなる幅を変えても同じ
+	for (const auto& [kind, blur, want] : { std::tuple(ForceKind::Push, 0.0f, 500.0), std::tuple(ForceKind::Push, 1.0f, 500.0), std::tuple(ForceKind::Pull, 0.5f, -500.0) }) {
+		Record r = empty_record();
+		r.frames[0].forces[1] = { kind, -20.0f, 10.0f, 80.0f, 1.0f, 0.0f, blur };
+		const Pixels v = flow(r, 3);
+		const auto outward = [&](double far_away) { return (at(r, v, far_away - 20.0, 10.0, 0) - at(r, v, -far_away - 20.0, 10.0, 0) + at(r, v, -20.0, 10.0 + far_away, 1) - at(r, v, -20.0, 10.0 - far_away, 1)) * 0.25; };	// 上下左右の平均
+		std::printf("押し出し・引き寄せ：縁で %.0f（式は%.0f）、1.5倍離れて %.0f px/秒\n", outward(40.0), want, outward(60.0));
+		CHECK(near_to(outward(40.0), want, 0.12) && near_to(outward(60.0), want / 1.5, 0.08));
+	}
+	// 押し出しは、入ってきた煙を膨らませず、新しい空気で押しのける
+	{
+		Record r = small_record();
+		calm(r).frames[0].forces[0] = { ForceKind::Push, 0.0f, -20.0f, 80.0f, 1.0f, 0.0f, 0.5f };
+		r.frames[0].fade = 0.0;
+		Simulation s;
+		const Pixels smoke = read(gpu.device, gpu.run(s, r, 90).state().smoke);
+		const Grid g = make_grid(r.setup);
+		const auto thick = [&](double y) { return smoke.at(static_cast<UINT>(g.left * g.cell_x + 160.0), static_cast<UINT>(g.top * g.cell_y + 120.0 + y)); };
+		std::printf("押し出しの真ん中の煙 %.4f、手前（発生源の近く）の煙 %.4f\n", thick(-20.0), thick(70.0));
+		CHECK(thick(-20.0) < 0.05 && thick(70.0) > 0.5);
+	}
+	// つながる端をまたぐ円は、反対側にも効く
+	{
+		Record r = empty_record();
+		r.setup.borders = kTunnel;
+		r.frames[0].forces[3] = { ForceKind::Swirl, 160.0f, 0.0f, 120.0f, 1.0f, 0.0f, 0.5f };
+		const Pixels v = flow(r, 60);
+		CHECK(near_to(at(r, v, -130.0, 0.0, 1), peak, 0.18) && near_to(at(r, v, 130.0, 0.0, 1), -peak, 0.18));
 	}
 }
 
@@ -385,6 +465,9 @@ Record moving_everything(bool solid) {
 		p.turb_detail = 1.0 + 0.1 * i;
 		p.turb_inside = i < 15;
 		if (solid) p.obstacles[0].x = static_cast<float>(i) * 3.0f - 60.0f;
+		const float at = static_cast<float>(i);
+		p.forces = { ForceParams{ ForceKind::Swirl, at, -20.0f, 100.0f, 1.0f, 0.0f, 0.5f }, ForceParams{ ForceKind::Wind, 0.0f, at, 40.0f, 0.5f, at * 5.0f, 0.2f },
+					 ForceParams{ i < 20 ? ForceKind::Pull : ForceKind::Push, -60.0f, 0.0f, 30.0f + at, 0.5f, 0.0f, 1.0f }, ForceParams{} };
 	});
 	return r;
 }
@@ -395,9 +478,10 @@ void test_motion_order(ID3D11Device* d3d) { check_order(d3d, moving_everything(f
 void test_motion_order_solid(ID3D11Device* d3d) { check_order(d3d, moving_everything(true)); }
 
 // 動きの項目を全部いちばん強くしても、値が壊れず、いつまでも速くならない
-void test_motion_extreme(ID3D11Device* d3d) {
+static void check_extreme(ID3D11Device* d3d, bool fine) {
 	Gpu gpu(d3d);
 	Record base = small_record();
+	base.setup.fine = fine;
 	base.setup.cell = base.setup.texel = 4.0;
 	base.setup.rate = 10;
 	base.setup.substeps = 1;
@@ -407,6 +491,8 @@ void test_motion_extreme(ID3D11Device* d3d) {
 	p.turb_size = 10.0, p.turb_detail = 5.0, p.turb_change = 10.0, p.turb_inside = false;
 	p.cooling = p.fade = 0.0;
 	p.wind = 5000.0;
+	p.forces = { ForceParams{ ForceKind::Swirl, 0.0f, 0.0f, 200.0f, 10.0f, 0.0f, 0.0f }, ForceParams{ ForceKind::Wind, 0.0f, 0.0f, 1.0f, -10.0f, 45.0f, 0.0f },
+				 ForceParams{ ForceKind::Pull, 50.0f, 0.0f, 1.0f, 10.0f, 0.0f, 0.0f }, ForceParams{ ForceKind::Push, -50.0f, 0.0f, 300.0f, 10.0f, 0.0f, 1.0f } };
 	Record fast = base, thick = base, solid = base, looped = base, tiny = base, heavy = base;
 	vary(fast, 400, [](FrameParams& q, int i) { q.speed = 4.0, q.wind_direction = i * 37.0; });
 	thick.frames[0].viscosity = thick.frames[0].diffusion = 1.0;
@@ -427,6 +513,72 @@ void test_motion_extreme(ID3D11Device* d3d) {
 		};
 		CHECK(inside(v.velocity, -20000.0f, 20000.0f) && inside(v.heat, 0.0f, 100.0f) && inside(v.smoke, 0.0f, 100.0f));
 		std::printf("動きを全部強くした設定（%s）で300フレーム：流速の最大 %.0f px/秒\n", name, *std::max_element(v.velocity.begin(), v.velocity.end()));
+	}
+}
+
+void test_motion_extreme(ID3D11Device* d3d) { check_extreme(d3d, false); }
+void test_fine_extreme(ID3D11Device* d3d) { check_extreme(d3d, true); }
+
+// 「高品質」：渦の勢いが、「標準」より長く残る
+void test_fine(ID3D11Device* d3d) {
+	Gpu gpu(d3d);
+	// 出口のない画面をかき混ぜてから、力を止める。本物の空気なら、勢いはほとんど減らない
+	Record r = empty_record();
+	r.setup.borders = kLoops;
+	r.setup.rate = 60;
+	r.setup.substeps = 0;
+	vary(r, 140, [](FrameParams& p, int i) { p.turbulence = i < 20 ? 1.0 : 0.0, p.turb_inside = false; });
+	double left[2];
+	for (const bool fine : { false, true }) {
+		r.setup.fine = fine;
+		Simulation s;
+		double energy[2];
+		for (const int i : { 0, 1 }) {
+			gpu.run(s, r, i ? 139 : 21);
+			const Pixels v = read(gpu.device, s.solver().flow());
+			energy[i] = rms(std::vector<double>(v.values.begin(), v.values.end()));
+		}
+		left[fine] = energy[1] * energy[1] / (energy[0] * energy[0]);
+		std::printf("%s：かき混ぜてから2秒後に、流れの勢いが %.0f%% 残る（始めの速さ %.0f px/秒）\n", fine ? "高品質" : "標準", left[fine] * 100.0, energy[0]);
+	}
+	CHECK(left[1] > 0.95 && left[1] < 1.02 && left[0] < 0.75);
+	// 途中の絵が違っても、分割は2回で1組
+	Record odd = small_record();
+	odd.setup.fine = true;
+	odd.setup.substeps = 1;
+	const Saved one = gpu.after(odd, 10);
+	odd.setup.substeps = 2;
+	CHECK(gpu.after(odd, 10) == one);
+	odd.setup.fine = false;
+	CHECK(gpu.after(odd, 10) != one);
+
+	// 障害物の角で、流れが速くなりすぎない（縁の近くでも2倍に直すと、1100）
+	double fastest = 0.0;
+	for (const float edge : { 0.4f, 2.4f, 3.0f }) {
+		Record box = small_record();
+		box.setup.solid = box.setup.fine = true;
+		box.frames[0].swirl = box.frames[0].turbulence = 0.0;
+		auto& o = box.frames[0].obstacles[0];
+		o.kind = ObstacleKind::Box, o.x = -60.0f + edge * 0.5f, o.y = -30.0f + edge * 0.5f, o.width = 200.0f + edge, o.height = 40.0f + edge;
+		auto& bottom = box.frames[0].sources[0];
+		bottom.kind = SourceKind::Edge, bottom.speed = 120.0f, bottom.heat = 0.375f;
+		Simulation s;
+		const Pixels v = read(gpu.device, gpu.run(s, box, 60).state().velocity);
+		double most = 0.0;
+		for (UINT y = 0; y + 1 < v.height; y++)
+			for (UINT x = 0; x + 1 < v.width; x++) most = std::max(most, static_cast<double>(std::hypot(v.at(x, y, 0), v.at(x, y, 1))));
+		std::printf("高品質、角の狭い所（升目からのずれ %.1f px）：いちばん速い所 %.0f px/秒\n", edge, most);
+		fastest = std::max(fastest, most);
+	}
+	CHECK(fastest < 900.0);
+}
+
+// 「高品質」でも、どの順番で計算しても1ビットも違わない
+void test_fine_order(ID3D11Device* d3d) {
+	for (const bool solid : { false, true }) {
+		Record r = moving_everything(solid);
+		r.setup.fine = true;
+		check_order(d3d, r);
 	}
 }
 
@@ -468,14 +620,17 @@ void test_motion_long(ID3D11Device* d3d) {
 	for (const Borders& borders : { kWalls, kLoops }) {
 		r.setup.borders = borders;
 		Simulation s;
-		double speed[4];
-		for (int i = 0; i < 4; i++) {
-			gpu.run(s, r, (i + 1) * 180);
+		// 流速は、かき混ぜる模様に合わせて、いつも5割ほど上下する。2秒ごとに測り、4〜12秒目と16〜24秒目の平均を比べる
+		double early = 0.0, late = 0.0;
+		for (int i = 2; i <= 12; i++) {
+			gpu.run(s, r, i * 60);
 			const Pixels v = read(gpu.device, s.state().velocity);
-			speed[i] = rms(std::vector<double>(v.values.begin(), v.values.end()));
+			const double speed = rms(std::vector<double>(v.values.begin(), v.values.end()));
+			if (i <= 6) early += speed / 5.0;
+			if (i >= 8) late += speed / 5.0;
 		}
-		std::printf("渦100・乱れ100でかき混ぜた流速（6秒ごと）：%.0f、%.0f、%.0f、%.0f px/秒\n", speed[0], speed[1], speed[2], speed[3]);
+		std::printf("渦100・乱れ100でかき混ぜた流速：4〜12秒目の平均 %.0f、16〜24秒目の平均 %.0f px/秒\n", early, late);
 		// 出口も床もない画面では、熱が押す力と、速いほど強い抵抗が釣り合う速さ（√(4000×熱の平均×20000)。熱の平均0.1で約2800）に近づく
-		CHECK(speed[3] < 2800.0 && speed[3] < speed[1] * 1.5);
+		CHECK(late < 2800.0 && late < early * 1.4);
 	}
 }

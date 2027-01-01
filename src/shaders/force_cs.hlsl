@@ -1,10 +1,11 @@
-// 流れを動かす力（上がる力・重さ・渦・乱流・風の変わった分）と、発生源の勢いを足す
+// 流れを動かす力（上がる力・重さ・渦・乱流・力の場・風の変わった分）と、発生源の勢いを足す
 #include "motion.hlsli"
 #include "sources.hlsli"
 #include "solids.hlsli"
 Texture2D<float2> velocity : register(t0);
 Texture2D<float2> heat : register(t1);
 Texture2D<float4> smoke : register(t2);
+Texture2D<float2> eddies : register(t12);  // 升目の角ごとの、回る速さ（x）と、乱流の模様（y）。eddy_cs が作る
 RWTexture2D<float2> result : register(u0);
 
 // 発生源の中では、勢いの向きの速さを、少なくとも勢いの強さまで上げる（分割数を変えても強さが変わらない）
@@ -18,6 +19,28 @@ float2 pushed(float2 p, float2 v) {
 		if (speed <= 0.0) continue;
 		const float2 way = push / speed;
 		v += way * max(speed * mask - dot(v, way), 0.0);
+	}
+	return v;
+}
+
+// 力の場の中では、渦巻きの回る速さか、帯の吹く速さまで、少しずつ上げる（もう速い流れは、弱めない）
+float2 driven(float2 p, float2 v) {
+	static const float kGrip = 6.0;	 // 1秒に、足りない分の e^-6 だけが残る速さで近づく
+	for (int k = 0; k < 4; k++) {
+		const Field field = fields[k];
+		if (field.kind != kSwirl && field.kind != kBlow) continue;
+		const float2 d = from_field(field, to_screen(p), around_px());
+		const float away = field.kind == kSwirl ? length(d) : abs(dot(d, float2(-field.way.y, field.way.x)));
+		if (away >= field.reach || away <= 0.0 && field.kind == kSwirl) continue;
+		// 渦巻きは、真ん中ほど遅い（円盤のように回る）。風に乗った渦になるように、風を除いた速さで比べる
+		float2 way = field.way * sign(field.power), own = v;
+		float speed = abs(field.power) * field_mask(field, away);
+		if (field.kind == kSwirl) {
+			way = float2(-d.y, d.x) / away * sign(field.power);
+			own = v - wind;
+			speed *= away / field.reach;
+		}
+		v += way * max(speed - dot(own, way), 0.0) * (1.0 - exp(-kGrip * dt));
 	}
 	return v;
 }
@@ -95,7 +118,7 @@ float moved(uint axis, int2 c, float2 p, float2 v) {
 	// 渦と乱流は、いつまでもかき混ぜ続けるので、出口のない画面ではどこまでも速くなる。速いほど強い、ごく弱い抵抗を付ける
 	static const float kGlide = 20000.0;  // 抵抗で3分の1の速さになるまでに進む長さ（px）
 	if (swirl > 0.0 || stir > 0.0) v = wind + (v - wind) / (1.0 + length(v - wind) * dt / kGlide);
-	return gripped(p, pushed(p, v), away, k)[axis];
+	return gripped(p, pushed(p, driven(p, v)), away, k)[axis];
 }
 
 [numthreads(8, 8, 1)]
