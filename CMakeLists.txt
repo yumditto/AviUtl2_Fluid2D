@@ -123,6 +123,7 @@ if(WIN32)
 	set(F2D_SHADER_HEADERS)
 	file(GLOB F2D_SHADER_INCLUDES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/shaders/*.hlsli ${CMAKE_SOURCE_DIR}/src/shaders/advect_smoke_cs.hlsl)
 	# file のシェーダーから、変数 g_name のヘッダー name.h を作る。残りの引数は fxc に渡す
+	# /Gis は、ドライバーに計算の順番を変えさせない。付けないと、計算し直したときに、最後の桁が変わることがある（docs/05 #32）
 	function(f2d_add_shader file name)
 		set(src ${CMAKE_SOURCE_DIR}/src/shaders/${file}.hlsl)
 		set(out ${F2D_SHADER_DIR}/${name}.h)
@@ -131,7 +132,7 @@ if(WIN32)
 		else()
 			add_custom_command(
 				OUTPUT ${out}
-				COMMAND ${FXC} /nologo /T cs_5_0 /E csmain /O3 /WX ${ARGN} /I ${CMAKE_SOURCE_DIR}/src/shaders /Vn g_${name} /Fh ${out} ${src}
+				COMMAND ${FXC} /nologo /T cs_5_0 /E csmain /O3 /Gis /WX ${ARGN} /I ${CMAKE_SOURCE_DIR}/src/shaders /Vn g_${name} /Fh ${out} ${src}
 				DEPENDS ${src} ${F2D_SHADER_INCLUDES}
 				COMMENT "fxc ${name}"
 				VERBATIM)
@@ -144,11 +145,7 @@ if(WIN32)
 	f2d_add_shader(fingerprint_cs fingerprint_things_cs /D F2D_THINGS)
 	f2d_add_shader(blur_cs blur_flow_cs /D F2D_FLOW)
 	foreach(name ${F2D_SOLID_SHADERS})
-		set(options)
-		if(name MATCHES "^advect_(smoke|tint)$")
-			set(options /Gis)	 # ドライバーに、計算の順番を変えさせない（docs/05 #32）
-		endif()
-		f2d_add_shader(${name}_cs ${name}_solid_cs /D F2D_SOLID ${options})
+		f2d_add_shader(${name}_cs ${name}_solid_cs /D F2D_SOLID)
 	endforeach()
 	foreach(name ${F2D_SPLIT_SHADERS})
 		f2d_add_shader(${name}_cs ${name}_solid_cs /D F2D_SOLID)
