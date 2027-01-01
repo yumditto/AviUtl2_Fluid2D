@@ -18,20 +18,23 @@ struct Solid {
 	float grip = 0.0f;					  // すべらない割合（1 - すべり）
 	int kind = 0;						  // ObstacleKind。0なら、ない
 	float side = 1.0f;					  // 絵の内側が障害物なら1、外側なら-1
-	float unused[2] = {};
+	int columns = 0, rows = 0;			  // 絵の縁までの距離の画像の、画素の数
 
 	bool operator==(const Solid&) const = default;
 };
 static_assert(sizeof(Solid) == 64);
 using Solids = std::array<Solid, kMaxObstacles>;
 
-// 障害物にする絵の、画面での大きさの半分（px）。sim/shape.h が作る。0なら、絵がない
+// 障害物にする絵の、画面での大きさの半分（px）と、縁までの距離の画像の画素の数。sim/shape.h が作る。0なら、絵がない
 struct ShapeSize {
 	float half_x = 0.0f, half_y = 0.0f;
+	int columns = 0, rows = 0;
 };
 using ShapeSizes = std::array<ShapeSize, kMaxObstacles>;
 
 // frame（始まりが0）の計算の、step 回目（0から）の終わり
 Solids make_solids(const SimSetup& setup, const Grid& grid, const FrameParams& params, int step, const ShapeSizes& shapes = {});
+// 使っている最後の障害物の番号 + 1。これより後ろは見なくてよい
+int count_of(const Solids& solids);
 
 } // namespace f2d

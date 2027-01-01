@@ -95,7 +95,8 @@ private:
 	Multigrid multigrid_;
 	Device::Texture velocity_[2], heat_[2], smoke_, tint_;	// 計算の途中
 	Device::Texture spread_;  // 障害物の中まで広げた流れ（障害物があるときだけ）
-	Device::Texture eddies_;  // 升目の角ごとの、回る速さと乱流の模様
+	Device::Texture turned_[2];	 // 「高品質」で、圧力が変えた分を2倍にして引いた流速と、それを障害物の中まで広げた物
+	Device::Texture eddies_;  // 力を足すときは、升目の角ごとの、回る速さと乱流の模様。流すときは、なめらかにした流速
 	std::array<Stamp, kMaxSources> stamps_;
 	std::array<Shape, kMaxObstacles> shapes_;
 	struct Opened {
@@ -107,7 +108,7 @@ private:
 	ComPtr<ID3D11Buffer> step_constants_;
 	std::array<ComPtr<ID3D11Buffer>, 2> thicken_, spread_smoke_, spread_heat_;	// 粘りと、煙・熱の広がり（横と縦）。なければ空
 	std::vector<Step> steps_;
-	ComPtr<ID3D11ComputeShader> open_, flow_, emit_, force_, divergence_, project_, advect_velocity_, correct_velocity_, advect_heat_, correct_heat_, advect_smoke_, eddy_, blur_, blur_flow_;
+	ComPtr<ID3D11ComputeShader> open_, flow_, emit_, force_, divergence_, project_, project_turned_, advect_velocity_, correct_velocity_, advect_heat_, correct_heat_, advect_smoke_, eddy_, gentle_, gentle_across_, blur_, blur_flow_;
 };
 
 } // namespace f2d::sim

@@ -53,7 +53,7 @@ void csmain(uint3 id : SV_DispatchThreadID) {
 #endif
 	const int2 before = around(c - 1) + 1, after = around(c + 1) + 1;
 	const int left = (c.y + 1) * kRow + before.x, right_of = (c.y + 1) * kRow + after.x, up = before.y * kRow + c.x + 1, below = after.y * kRow + c.x + 1;
-	[loop] for (int i = 0; i < int(rounds) * 2; i++) {
+	[loop] for (int i = 0; i < int(rounds.x) * 2; i++) {
 		GroupMemoryBarrierWithGroupSync();
 		if (((c.x + c.y + i) & 1) == 0) {
 			[unroll] for (part = 0; part < kParts; part++)

@@ -874,6 +874,15 @@ void test_motion(void* fluid) {
 	inside->value = true;
 	check(finish(kFrame, fluid) == plain, "戻せば元の絵");
 
+	auto* const quality = item<FILTER_ITEM_SELECT>(0, L"品質::計算の質");
+	quality->value = 1;
+	const auto fine = finish(kFrame, fluid);
+	check(fine != plain && fine == in_order(kFrame), "「高品質」で絵が変わる");
+	quality->value = 0;
+	check(finish(kFrame, fluid) == plain, "「標準」に戻せば元の絵");
+	clear_cache();
+	check(g_log.back().find("（標準）") != std::string::npos && g_log.back().find("（高品質）") != std::string::npos && g_log.back().find("障害物あり") == std::string::npos, "計算の時間は、計算の質ごとに出す");
+
 	// 効かない項目では計算し直さない
 	const double usual = std::exchange(track(L"乱れ")->value, 0.0);
 	const auto calm = finish(kFrame, fluid);
@@ -915,6 +924,81 @@ void test_motion(void* fluid) {
 	g_moves.clear();
 	for (const auto& [name, value] : { std::pair(L"速さ", 100.0), std::pair(L"乱れ", usual), std::pair(L"乱流::変化", 100.0), std::pair(L"動き::風", 0.0) }) track(name)->value = value;
 	check(finish(kFrame, fluid) == plain, "移動をやめれば元の絵");
+	preroll->value = before_preroll;
+}
+
+// 力の場4つと、そのアンカー
+void test_forces(void* fluid) {
+	constexpr int kFrame = kStart + 20, kFirst = (4 + 4) * 4;  // アンカーの番号は、発生源4つと障害物4つの後ろ
+	const auto track = [](const std::wstring& name) { return item<FILTER_ITEM_TRACK>(0, name.c_str()); };
+	const auto select = [](const std::wstring& name, int value) { item<FILTER_ITEM_SELECT>(0, name.c_str())->value = value; };
+	FILTER_ITEM_TRACK* const preroll = track(L"始まる前");
+	const double before_preroll = std::exchange(preroll->value, 0.2);  // 速く終わるように
+	const auto plain = finish(kFrame, fluid);
+	const int before = clear_cache();
+	finish(kFrame, fluid);
+	track(L"力の場1::X")->value = 30.0;
+	select(L"力の場1::種類", 1);
+	track(L"力の場1::X")->value = 0.0;
+	check(finish(kFrame, fluid) == plain && clear_cache() - before == 12 + 20, "数が0なら、力の場の項目では計算し直さない");
+
+	// どの種類も、違う絵になる
+	select(L"力の場::数", 1);
+	track(L"力の場1::大きさ")->value = 80.0;
+	std::vector<std::vector<float>> kinds;
+	for (int kind = 0; kind < 4; kind++) {
+		select(L"力の場1::種類", kind);
+		kinds.push_back(finish(kFrame, fluid));
+		const bool band = kind == 3;
+		check(g_anchors.size() == (band ? 4u : 3u) && g_anchors.count(kFirst) && g_anchors.count(kFirst + 2) == (band ? 1u : 0u), "力の場のアンカー：" + std::to_string(kind));
+		check(kinds.back() != plain && std::count(kinds.begin(), kinds.end(), kinds.back()) == 1, "力の場で絵が変わる：" + std::to_string(kind));
+	}
+	check(kinds[3] == in_order(kFrame), "順に描いたのと同じ");
+
+	// 風の帯の向きと位置を、ドラッグで変える
+	check(g_anchors[kFirst + 2].flag == ANCHOR_HANDLE::FLAG_SMALL_POINT && g_anchors[kFirst + 2].x == 100.0f && g_anchors[kFirst + 2].y == 0.0f, "向きのアンカーは、帯の外の右");
+	drag(kFirst + 2, 0.0f, 50.0f);
+	check(std::abs(track(L"力の場1::向き")->value - 90.0) < 0.01, "ドラッグで風の向きが変わる");
+	check(finish(kFrame, fluid) != kinds[3], "向きで絵が変わる");
+	drag(kFirst, 40.0f, -10.0f);
+	check(track(L"力の場1::X")->value == 40.0 && track(L"力の場1::Y")->value == -10.0 && track(L"発生源1::X")->value == 0.0, "ドラッグで力の場が動く");
+	track(L"力の場1::X")->value = track(L"力の場1::Y")->value = 0.0;
+
+	// 「向き」は、風の帯だけに効く
+	select(L"力の場1::種類", 2);
+	const auto swirl = finish(kFrame, fluid);
+	check(swirl == kinds[2], "渦巻きに「向き」は効かない");
+	track(L"力の場1::向き")->value = 0.0;
+	for (const auto& [name, value] : { std::pair(L"力の場1::強さ", -100.0), std::pair(L"力の場1::大きさ", 120.0), std::pair(L"力の場1::ぼかし", 0.0) }) {
+		const double usual = std::exchange(track(name)->value, value);
+		check(finish(kFrame, fluid) != swirl, "項目で絵が変わる：" + narrow(name));
+		track(name)->value = usual;
+	}
+	track(L"力の場1::強さ")->value = 0.0;
+	check(finish(kFrame, fluid) == plain, "強さが0なら、力の場はない");
+	track(L"力の場1::強さ")->value = 100.0;
+
+	// 動く力の場
+	g_moves[L"力の場1::X"] = { { kStart, -60.0 }, { kEnd, 60.0 } };
+	g_moves[L"力の場1::強さ"] = { { kStart, 0.0 }, { kStart + 10, 200.0 }, { kEnd, 0.0 } };
+	const auto moving = finish(kFrame, fluid);
+	check(moving != swirl && moving == in_order(kFrame) && g_anchors[kFirst].x > -60.0f && g_anchors[kFirst].x < 0.0f, "移動で動く力の場と、そのアンカー");
+	g_moves.clear();
+	track(L"力の場1::X")->value = 0.0;
+	track(L"力の場1::強さ")->value = 100.0;
+
+	// 4つとも使う
+	select(L"力の場::数", 4);
+	for (int k = 1; k <= 4; k++) {
+		const std::wstring name = L"力の場" + std::to_wstring(k);
+		select(name + L"::種類", k - 1);
+		track(name + L"::大きさ")->value = 40.0;
+		track(name + L"::X")->value = -75.0 + 30.0 * k;
+	}
+	const auto four = finish(kFrame, fluid);
+	check(g_anchors.size() == 2 + 4 + 1 && four != plain && four == in_order(kFrame), "力の場4つ");
+	select(L"力の場::数", 0);
+	check(finish(kFrame, fluid) == plain, "数を0に戻せば、元の絵");
 	preroll->value = before_preroll;
 }
 
@@ -1342,6 +1426,7 @@ bool run(const wchar_t* path, const std::wstring& name) {
 	test(L"layers", test_layers, EDIT_HANDLE::EDIT_STATE_EDIT);
 	test(L"obstacles", test_obstacles, EDIT_HANDLE::EDIT_STATE_EDIT);
 	test(L"motion", test_motion, EDIT_HANDLE::EDIT_STATE_EDIT);
+	test(L"forces", test_forces, EDIT_HANDLE::EDIT_STATE_EDIT);
 	test(L"remade", test_remade, EDIT_HANDLE::EDIT_STATE_EDIT);
 	test(L"copied", test_copied, EDIT_HANDLE::EDIT_STATE_EDIT);
 	test(L"groups", test_groups, EDIT_HANDLE::EDIT_STATE_EDIT);

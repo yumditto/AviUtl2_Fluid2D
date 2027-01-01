@@ -254,6 +254,17 @@ void test_motion() {
 	CHECK(make_stepping(setup, fast).substeps == 8);
 	fast.sources[0].kind = SourceKind::Edge;
 	CHECK(make_stepping(setup, fast).substeps == 4);
+	// 「高品質」は、いつも2回で1組
+	setup.fine = true;
+	CHECK(make_stepping(setup, fast).substeps == 4);
+	fast.sources[0].kind = SourceKind::Point;
+	fast.sources[0].dx = -60.0f;
+	CHECK(make_stepping(setup, fast).substeps == 6);
+	fast.sources[0].kind = SourceKind::Edge;
+	setup.substeps = 3;
+	CHECK(make_stepping(setup, fast).substeps == 4 && make_stepping(setup).substeps == 4 && std::abs(make_stepping(setup, fast).dt * 4 - make_stepping(setup, fast).frame_time) < 1e-12);
+	setup.substeps = 0;
+	setup.fine = false;
 	// 風が速いフレームも細かくする
 	fast.wind = 700.0;
 	CHECK(make_stepping(setup, fast).substeps == 4);
@@ -308,7 +319,7 @@ void test_obstacles() {
 		CHECK(std::abs(s.cos - std::cos(angle)) < 1e-5f && std::abs(s.sin - std::sin(angle)) < 1e-5f);
 		CHECK(s.move_x == 180.0f && s.move_y == 0.0f && std::abs(s.spin - 270.0f / 180.0f * 3.14159265f) < 1e-4f && std::abs(s.grow_x - 90.0f / (s.half_x * 2.0f)) < 1e-4f && s.grip == 0.75f);
 	}
-	CHECK(make_solids(setup, g, p, 0)[0].kind == 0);
+	CHECK(make_solids(setup, g, p, 0)[0].kind == 0 && count_of(make_solids(setup, g, p, 0)) == 2 && count_of({}) == 0);
 
 	// 絵の大きさが分からない間は、ない物とみなす。「反転」は、外側
 	FrameParams layer;
@@ -316,8 +327,8 @@ void test_obstacles() {
 	layer.obstacles[0].invert = true;
 	layer.obstacles[0].width = -1.0f;
 	CHECK(make_solids(setup, g, layer, 0)[0].kind == 0);
-	const Solid s = make_solids(setup, g, layer, 0, { ShapeSize{ 30.0f, 20.0f } })[0];
-	CHECK(s.kind == static_cast<int>(ObstacleKind::Layer) && s.half_x == -30.0f && s.half_y == 20.0f && s.side == -1.0f);
+	const Solid s = make_solids(setup, g, layer, 0, { ShapeSize{ 30.0f, 20.0f, 64, 44 } })[0];
+	CHECK(s.kind == static_cast<int>(ObstacleKind::Layer) && s.half_x == -30.0f && s.half_y == 20.0f && s.side == -1.0f && s.columns == 64 && s.rows == 44);
 
 	// 分け方が自動なら、速く動くフレームだけ細かくする
 	setup.substeps = 0;
@@ -392,6 +403,12 @@ void test_clocks() {
 	FrameParams plain;
 	plain.turbulence = plain.wind = plain.buoyancy = 0.0;
 	CHECK(p == plain);
+	p.forces[1] = { ForceKind::Push, 10.0f, 20.0f, 30.0f, 0.0f, 40.0f, 0.1f };
+	settle(p, false);
+	CHECK(p == plain);
+	p.forces[1] = { ForceKind::Push, 10.0f, 20.0f, 30.0f, 1.0f, 40.0f, 0.1f };
+	settle(p, false);
+	CHECK(p.forces[1].x == 10.0f && p.forces[1].direction == 0.0f);
 
 	// 風の変わった分
 	Record w;

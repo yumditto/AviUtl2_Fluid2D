@@ -7,6 +7,7 @@
 //   layer は picture=名前 picture_size=幅x高さ channel=alpha（luma・color）で、RGBA 8bit をそのまま並べたファイル（乗算しないアルファ）を発生源にする
 //   名前に %d があれば、フレームの番号に置きかえて、フレームごとに読む。box_width・box_height は拡大率（1=等倍）
 //   障害物も4つまで。w1.kind=circle w1.x=100 w1.size=150 のように書く。kind は circle・box・layer。size・box_width・box_height・angle・slip（1=100%）・invert=1
+//   力の場も4つまで。f1.kind=swirl f1.x=100 f1.size=300 のように書く。kind は pull・push・swirl・wind。strength（1=100%）・direction・blur（1=100%）
 //   絵は「view の名前_フレーム番号.png」。view を並べると、1回の計算で全部を書く
 #include <d3d11.h>
 
@@ -102,6 +103,8 @@ int main(int argc, char** argv) {
 	};
 	using O = ObstacleParams;
 	const std::map<std::string, float O::*> obstacle_tracks = { { "x", &O::x }, { "y", &O::y }, { "size", &O::width }, { "box_width", &O::width }, { "box_height", &O::height }, { "angle", &O::angle }, { "slip", &O::slip } };
+	using G = ForceParams;
+	const std::map<std::string, float G::*> force_tracks = { { "x", &G::x }, { "y", &G::y }, { "size", &G::size }, { "strength", &G::strength }, { "direction", &G::direction }, { "blur", &G::blur } };
 	// 選ぶ値
 	const auto kind = [](S& s, const std::string& v) {
 		const std::map<std::string, SourceKind> names = { { "none", SourceKind::None }, { "point", SourceKind::Point }, { "line", SourceKind::Line }, { "ring", SourceKind::Ring }, { "box", SourceKind::Box }, { "bottom", SourceKind::Edge }, { "top", SourceKind::Edge }, { "left", SourceKind::Edge }, { "right", SourceKind::Edge }, { "layer", SourceKind::Layer } };
@@ -141,6 +144,15 @@ int main(int argc, char** argv) {
 			else if (key == "channel" && (value == "alpha" || value == "luma")) o.channel = value == "luma" ? Channel::Luma : Channel::Alpha;
 			else return fail(L"分からない引数がある");
 		}
+		// 「f2.x=100」は、2番目の力の場
+		else if (name.size() > 3 && name[0] == 'f' && name[2] == '.' && name[1] >= '1' && name[1] < '1' + kMaxForces) {
+			const size_t k = static_cast<size_t>(name[1] - '1');
+			const std::string key = name.substr(3);
+			const std::map<std::string, ForceKind> kinds = { { "pull", ForceKind::Pull }, { "push", ForceKind::Push }, { "swirl", ForceKind::Swirl }, { "wind", ForceKind::Wind } };
+			if (force_tracks.count(key)) std::tie(begin.forces[k].*force_tracks.at(key), end.forces[k].*force_tracks.at(key)) = range(value);
+			else if (key == "kind" && kinds.count(value)) begin.forces[k].kind = kinds.at(value);
+			else return fail(L"分からない引数がある");
+		}
 		else if (ints.count(name)) *ints[name] = std::atoi(value.c_str());
 		else if (numbers.count(name)) *numbers[name] = std::atof(value.c_str());
 		else if (tracks.count(name)) std::tie(begin.*tracks.at(name), end.*tracks.at(name)) = range(value);
@@ -170,6 +182,7 @@ int main(int argc, char** argv) {
 			for (std::string v; std::getline(names, v, ',');)
 				if (views.count(v)) outputs.push_back({ v, views.at(v) });
 		}
+		else if (name == "fine") setup.fine = value == "1";
 		else if (name == "turb_inside") begin.turb_inside = value == "1";
 		else if (name == "gpu") hardware = value == "1";
 		else return fail(L"分からない引数がある");
@@ -183,6 +196,8 @@ int main(int argc, char** argv) {
 		for (const auto& [name, value] : tracks) p.*value = std::lerp(begin.*value, end.*value, t);
 		for (size_t k = 0; k < kMaxSources; k++)
 			for (const auto& [name, value] : source_tracks) p.sources[k].*value = std::lerp(begin.sources[k].*value, end.sources[k].*value, static_cast<float>(t));
+		for (size_t k = 0; k < kMaxForces; k++)
+			for (const auto& [name, value] : force_tracks) p.forces[k].*value = std::lerp(begin.forces[k].*value, end.forces[k].*value, static_cast<float>(t));
 		for (size_t k = 0; k < kMaxObstacles; k++)
 			for (const auto& [name, value] : obstacle_tracks) p.obstacles[k].*value = std::lerp(begin.obstacles[k].*value, end.obstacles[k].*value, static_cast<float>(t));
 	}

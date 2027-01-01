@@ -14,14 +14,16 @@ namespace {
 struct Track {
 	const FILTER_ITEM_TRACK* item;
 	double unit;
-	double FrameParams::*value;	 // これか、index 番目の発生源の part か、障害物の side に入れる
+	double FrameParams::*value;	 // これか、index 番目の発生源の part か、障害物の side か、力の場の pull に入れる
 	size_t index = 0;
 	float SourceParams::*part = nullptr;
 	float ObstacleParams::*side = nullptr;
+	float ForceParams::*pull = nullptr;
 
 	void put(FrameParams& p, double v) const {
 		if (part) p.sources[index].*part = static_cast<float>(v / unit);
 		else if (side) p.obstacles[index].*side = static_cast<float>(v / unit);
+		else if (pull) p.forces[index].*pull = static_cast<float>(v / unit);
 		else p.*value = v / unit;
 	}
 };
@@ -51,6 +53,15 @@ Edge source_edge(int choice) {
 	case ui::kEdgeLeft: return Edge::Left;
 	case ui::kEdgeRight: return Edge::Right;
 	default: return Edge::Bottom;
+	}
+}
+ForceKind force_kind(int choice) {
+	switch (choice) {
+	case ui::kForcePull: return ForceKind::Pull;
+	case ui::kForcePush: return ForceKind::Push;
+	case ui::kForceSwirl: return ForceKind::Swirl;
+	case ui::kForceWind: return ForceKind::Wind;
+	default: return ForceKind::None;
 	}
 }
 Timing source_timing(int choice) { return choice == ui::kTimingOnce ? Timing::Once : choice == ui::kTimingInterval ? Timing::Interval : Timing::Always; }
@@ -131,6 +142,18 @@ std::vector<Track> used_tracks(FrameParams& base, const OBJECT_INFO& object) {
 		}
 		add(items.slip, &ObstacleParams::slip, 100.0);
 	}
+	for (int k = 0; k < std::min(ui.force_count->value, kMaxForces); k++) {
+		const auto& items = ui.force[k];
+		const ForceKind kind = base.forces[static_cast<size_t>(k)].kind = force_kind(items.kind->value);
+		if (kind == ForceKind::None) continue;
+		const auto add = [&](const FILTER_ITEM_TRACK* item, float ForceParams::*pull, double unit = 1.0) { list.push_back({ item, unit, nullptr, static_cast<size_t>(k), nullptr, nullptr, pull }); };
+		add(items.x, &ForceParams::x);
+		add(items.y, &ForceParams::y);
+		add(items.size, &ForceParams::size);
+		add(items.strength, &ForceParams::strength, 100.0);
+		if (kind == ForceKind::Wind) add(items.direction, &ForceParams::direction);
+		add(items.blur, &ForceParams::blur, 100.0);
+	}
 	return list;
 }
 
@@ -190,6 +213,7 @@ SimSetup read_setup(const SCENE_INFO& scene, const Reader& reader, bool saving) 
 	if (saving && ui.save_size->value == ui::kSaveDouble) s.cell = cell_size(ui::kSimDouble);
 	s.texel = texel_size(ui.color_size->value);
 	s.substeps = ui.substeps->value;
+	s.fine = ui.quality->value == ui::kQualityHigh;
 	if (!reader.value(ui.preroll, 0, s.preroll)) s.preroll = ui.preroll->value;
 	s.borders = { border(ui.border_left->value), border(ui.border_top->value), border(ui.border_right->value), border(ui.border_bottom->value) };
 	return s;
@@ -232,6 +256,7 @@ std::shared_ptr<const Record> History::read(const FILTER_PROC_VIDEO& video, bool
 	for (const auto& source : base.sources)
 		text += "|" + std::to_string(static_cast<int>(source.kind)) + "," + std::to_string(static_cast<int>(source.edge)) + "," + std::to_string(static_cast<int>(source.timing));
 	for (const auto& obstacle : base.obstacles) text += "|" + std::to_string(static_cast<int>(obstacle.kind)) + (obstacle.invert ? "!" : "");
+	for (const auto& force : base.forces) text += "|" + std::to_string(static_cast<int>(force.kind));
 	std::vector<const Track*> moving;
 	for (const auto& t : tracks) {
 		const std::string value = reader.text(t.item);

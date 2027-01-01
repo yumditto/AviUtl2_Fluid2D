@@ -88,7 +88,7 @@ struct Dispatch {
 	std::array<ID3D11ShaderResourceView*, 4> pictures{};  // t4〜t7。発生源1〜4の絵
 	ID3D11UnorderedAccessView* output2 = nullptr;		  // u1
 	std::array<ID3D11ShaderResourceView*, 4> shapes{};	  // t8〜t11。障害物1〜4の形
-	ID3D11ShaderResourceView* eddies = nullptr;			  // t12。渦と乱流の模様
+	ID3D11ShaderResourceView* eddies = nullptr;			  // t12。渦と乱流の模様か、なめらかにした流速
 };
 void run(Device& device, const Dispatch& dispatch);
 

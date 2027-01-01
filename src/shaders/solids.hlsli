@@ -16,9 +16,12 @@ struct Solid {
 	float grip;		// すべらない割合
 	int kind;
 	float side;		// 絵の内側が障害物なら1、外側なら-1
-	float2 unused_solid;
+	int2 texels;	// 絵の縁までの距離の画像の、画素の数
 };
-cbuffer Solids : register(b3) { Solid solids[4]; };
+cbuffer Solids : register(b3) {
+	Solid solids[4];
+	uint solid_count;  // これより後ろは、ない
+};
 // 絵の縁までの距離（px。内側はマイナス。sim/shape.h が作る）
 Texture2D<float> shape0 : register(t8);
 Texture2D<float> shape1 : register(t9);
@@ -38,30 +41,24 @@ float2 from_middle(Solid s, float2 p) {
 float2 turn_back(Solid s, float2 v) { return float2(v.x * s.way.x + v.y * s.way.y, v.y * s.way.x - v.x * s.way.y); }
 float2 turn(Solid s, float2 v) { return float2(v.x * s.way.x - v.y * s.way.y, v.x * s.way.y + v.y * s.way.x); }
 
-float shape_texel(uint k, int2 i) {
-	float v = 0.0;
-	if (k == 0) v = shape0[i];
-	else if (k == 1) v = shape1[i];
-	else if (k == 2) v = shape2[i];
-	else v = shape3[i];
+// 左上・右上・左下・右下
+float4 shape_texels(Texture2D<float> image, int2 i) { return float4(image[i], image[i + int2(1, 0)], image[i + int2(0, 1)], image[i + 1]); }
+float4 shape_around(uint k, int2 i) {
+	float4 v = 0.0;
+	[branch] if (k == 0) v = shape_texels(shape0, i);
+	else [branch] if (k == 1) v = shape_texels(shape1, i);
+	else [branch] if (k == 2) v = shape_texels(shape2, i);
+	else v = shape_texels(shape3, i);
 	return v;
-}
-int2 shape_size(uint k) {
-	uint2 a, b, c, d;
-	shape0.GetDimensions(a.x, a.y);
-	shape1.GetDimensions(b.x, b.y);
-	shape2.GetDimensions(c.x, c.y);
-	shape3.GetDimensions(d.x, d.y);
-	return int2(k == 0 ? a : k == 1 ? b : k == 2 ? c : d);
 }
 // k 番目の絵の、縁までの距離。q は障害物の向きで測った位置
 float shape_distance(uint k, Solid s, float2 q) {
 	const float2 e = abs(s.extent), near_q = clamp(q, -e, e);
-	const int2 count = shape_size(k);
+	const int2 count = s.texels;
 	const float2 at = clamp((near_q / s.extent * 0.5 + 0.5) * float2(count) - 0.5, 0.0, float2(count - 1));
 	const int2 i = min(int2(at), count - 2);
 	const float2 f = at - float2(i);
-	const float v = blend(float4(shape_texel(k, i), shape_texel(k, i + int2(1, 0)), shape_texel(k, i + int2(0, 1)), shape_texel(k, i + 1)), f);
+	const float v = blend(shape_around(k, i), f);
 	const float away = length(q - near_q);	// 画像の外では、確かに離れている分だけを答える
 	return s.side * (away > 0.0 ? max(v - away, away) : v);
 }
@@ -79,7 +76,7 @@ float solid_distance(uint k, float2 p) {
 float solid_nearest(float2 p, out uint which) {
 	float least = kNowhere;
 	which = 0;
-	[loop] for (uint k = 0; k < 4; k++) {
+	[loop] for (uint k = 0; k < solid_count; k++) {
 		const float away = solid_distance(k, p);
 		which = away < least ? k : which;
 		least = min(least, away);
@@ -90,6 +87,18 @@ float solid_nearest(float2 p) {
 	uint k;
 	return solid_nearest(p, k);
 }
+// 升目の位置 p から、いちばん近い障害物の縁までの距離と、その番号
+struct Near {
+	float away;
+	uint k;
+};
+Near near_solid(float2 p) {
+	Near n;
+	n.away = solid_nearest(to_screen(p), n.k);
+	return n;
+}
+// 障害物のこれより奥には、煙も熱も置かない（浅い所には、縁の値を広げておく）
+bool deep_inside(Near n) { return n.away < -4.0 * size; }
 // k 番目の障害物の、p での速さ（px/秒）
 float2 solid_velocity(uint k, float2 p) {
 	const Solid s = solids[k];
@@ -115,11 +124,11 @@ float2 solid_at_faces(int2 c) {
 }
 
 // 流れに乗って time 秒進んだ位置（fluid.hlsli の trace と同じ）。障害物の中からは、縁から始める
-// 途中で障害物に浅く入ったら縁へ押し出し（縁に沿ってすべる）、突き抜けるなら、当たった所で止まる
-float2 travel(Texture2D<float2> image, float2 p, float time) {
-	uint k;
+// 途中で障害物に浅く入ったら縁へ押し出し（縁に沿ってすべる）、突き抜けるなら、当たった所で止まる。near は near_solid(p)
+float2 travel(Texture2D<float2> image, float2 p, float time, Near near) {
+	uint k = near.k;
 	float2 s = to_screen(p);
-	float away = solid_nearest(s, k);
+	float away = near.away;
 	if (away < 0.0) {
 		s -= way_out(k, s) * away;
 		p = inside(s / cell + origin);
@@ -157,29 +166,36 @@ float2 travel(Texture2D<float2> image, float2 p, float time) {
 }
 #define F2D_ONE_BY_ONE [loop]	 // 中に travel があるくり返しに付ける。並べて書くと、シェーダーが大きくなりすぎる
 
-// 縁から least（px）より近いか、障害物の中なら、離す
-float2 clear_of_solids(float2 p, float least) {
-	uint k;
-	const float2 s = to_screen(p);
-	const float away = solid_nearest(s, k);
-	return away < least ? inside(p + way_out(k, s) * (least - away) / cell) : p;
+// 縁から least（px）より近いか、障害物の中なら、離す。sure は、少なくともこれだけは離れていると分かっている距離
+float2 clear_of_solids(float2 p, float least, float sure) {
+	[branch] if (sure < least) {
+		uint k;
+		const float2 s = to_screen(p);
+		const float away = solid_nearest(s, k);
+		if (away < least) p = inside(p + way_out(k, s) * (least - away) / cell);
+	}
+	return p;
 }
-
-// 障害物のこれより奥には、煙も熱も置かない（浅い所には、縁の値を広げておく）
-bool deep_inside(float2 p) { return solid_nearest(to_screen(p)) < -4.0 * size; }
 
 #else
 #define F2D_ONE_BY_ONE [unroll]
-float2 travel(Texture2D<float2> image, float2 p, float time) { return drift(image, p, time); }
-float2 clear_of_solids(float2 p, float least) { return p; }
-bool deep_inside(float2 p) { return false; }
+struct Near {
+	float away;
+};
+Near near_solid(float2 p) {
+	Near n = { 1e6 };
+	return n;
+}
+bool deep_inside(Near n) { return false; }
+float2 travel(Texture2D<float2> image, float2 p, float time, Near near) { return drift(image, p, time); }
+float2 clear_of_solids(float2 p, float least, float sure) { return p; }
 #endif
 
 // p から time 秒戻った位置（back）と、進んだ位置（ahead）
-void travel_both(Texture2D<float2> image, float2 p, float time, out float2 back, out float2 ahead) {
+void travel_both(Texture2D<float2> image, float2 p, float time, Near near, out float2 back, out float2 ahead) {
 	back = ahead = 0.0;
 	F2D_ONE_BY_ONE for (int i = 0; i < 2; i++) {
-		const float2 to = travel(image, p, i == 0 ? -time : time);
+		const float2 to = travel(image, p, i == 0 ? -time : time, near);
 		back = i == 0 ? to : back;
 		ahead = to;
 	}

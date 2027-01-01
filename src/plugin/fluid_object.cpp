@@ -2,6 +2,7 @@
 #include <d3d11.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cwchar>
@@ -35,16 +36,20 @@ class TimeLog {
 public:
 	void add(double ms, const SimSetup& setup, const Grid& grid) {
 		if (setup.width != width_ || setup.height != height_ || grid != grid_) {
+			const bool same_size = setup.width == width_ && setup.height == height_ && grid.nx == grid_.nx && grid.ny == grid_.ny && grid.smoke_x == grid_.smoke_x;
+			const auto totals = totals_;
 			*this = TimeLog{};
+			if (same_size) totals_ = totals;
 			width_ = setup.width;
 			height_ = setup.height;
 			grid_ = grid;
 		}
 		sum_ += ms;
 		most_ = std::max(most_, ms);
-		all_sum_ += ms;
-		all_most_ = std::max(all_most_, ms);
-		all_count_++;
+		Total& total = totals_[(grid.fine ? 2 : 0) + (grid.solid ? 1 : 0)];
+		total.sum += ms;
+		total.most = std::max(total.most, ms);
+		total.count++;
 		if (++count_ < next_) return;
 		const Stepping s = make_stepping(setup);
 		log::info(L"計算の時間：1フレーム 平均 %.2f ms、最大 %.2f ms（%d フレーム、画面 %dx%d、升目 %dx%d、分割 %d）", sum_ / count_, most_, count_, width_, height_,
@@ -53,20 +58,31 @@ public:
 		count_ = 0;
 		next_ = kLater;
 	}
-	// 今の画面の大きさで計算した、全部のフレームの時間。まだなければ空
+	// 今の画面の大きさで計算した、全部のフレームの時間。重さが違うので、計算の質と、障害物があるかで分ける。まだなければ空
 	std::wstring total() const {
-		if (!all_count_) return L"";
-		wchar_t text[64];
-		std::swprintf(text, std::size(text), L"。計算の時間は平均 %.2f ms、最大 %.2f ms", all_sum_ / all_count_, all_most_);
-		return text;
+		static constexpr std::array<const wchar_t*, 4> kNames = { L"標準", L"標準・障害物あり", L"高品質", L"高品質・障害物あり" };
+		std::wstring all;
+		for (size_t i = 0; i < totals_.size(); i++) {
+			const Total& t = totals_[i];
+			if (!t.count) continue;
+			wchar_t text[96];
+			std::swprintf(text, std::size(text), L"平均 %.2f ms、最大 %.2f ms（%ls）", t.sum / t.count, t.most, kNames[i]);
+			all += (all.empty() ? L"。計算の時間は" : L"、") + std::wstring(text);
+		}
+		return all;
 	}
 
 private:
+	struct Total {
+		double sum = 0.0, most = 0.0;
+		int count = 0;
+	};
 	static constexpr int kFirst = 120, kLater = 1200;  // 最初は早めに、あとはたまに
 	int width_ = 0, height_ = 0;
 	Grid grid_;
-	double sum_ = 0.0, most_ = 0.0, all_sum_ = 0.0, all_most_ = 0.0;
-	int count_ = 0, next_ = kFirst, all_count_ = 0;
+	double sum_ = 0.0, most_ = 0.0;
+	int count_ = 0, next_ = kFirst;
+	std::array<Total, 4> totals_;
 };
 
 struct Instance {

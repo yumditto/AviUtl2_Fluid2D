@@ -21,9 +21,10 @@ struct Point {
 Point operator+(Point a, Point b) { return { a.x + b.x, a.y + b.y }; }
 Point polar(float degree, float length) { return { std::cos(degree / kDegree) * length, std::sin(degree / kDegree) * length }; }
 
-// 1つの発生源か障害物の、つまめる物
+// 1つの発生源か障害物か力の場の、つまめる物
 enum Part { kStart = 0, kEnd, kDirection, kAngle, kParts };
-constexpr int kFirstObstacle = kMaxSources;	 // アンカーの番号では、発生源の後ろに障害物が続く
+// アンカーの番号では、発生源、障害物、力の場の順に続く
+constexpr int kFirstObstacle = kMaxSources, kFirstForce = kFirstObstacle + kMaxObstacles;
 
 // 向きのアンカーを動かすときに要る物（ドラッグを始めたときの値が渡される）
 struct Turn {
@@ -48,6 +49,7 @@ struct Target {
 Target position_of(const ANCHOR_SECTION& anchor) {
 	const int k = anchor.index / kParts;
 	const auto& ui = ui::fluid();
+	if (k >= kFirstForce) return { ui.force[k - kFirstForce].x, ui.force[k - kFirstForce].y };
 	if (k >= kFirstObstacle) return { ui.obstacle[k - kFirstObstacle].x, ui.obstacle[k - kFirstObstacle].y };
 	const auto& s = ui.source[k];
 	return anchor.index % kParts == kEnd ? Target{ s.x2, s.y2 } : Target{ s.x, s.y };
@@ -55,10 +57,11 @@ Target position_of(const ANCHOR_SECTION& anchor) {
 FILTER_ITEM_TRACK* turn_of(const ANCHOR_SECTION& anchor) {
 	const int k = anchor.index / kParts;
 	const auto& ui = ui::fluid();
+	if (k >= kFirstForce) return ui.force[k - kFirstForce].direction;
 	if (k >= kFirstObstacle) return ui.obstacle[k - kFirstObstacle].angle;
 	return anchor.index % kParts == kAngle ? ui.source[k].angle : ui.source[k].direction;
 }
-bool known(const ANCHOR_SECTION& anchor) { return anchor.index >= 0 && anchor.index < (kFirstObstacle + kMaxObstacles) * kParts; }
+bool known(const ANCHOR_SECTION& anchor) { return anchor.index >= 0 && anchor.index < (kFirstForce + kMaxForces) * kParts; }
 
 void on_move(ANCHOR_SECTION* anchor) {
 	if (!known(*anchor)) return;
@@ -88,7 +91,7 @@ void box(const ANCHOR_HANDLE& a, Point center, float half_width, float half_heig
 	for (int i = 0; i < 4; i++) line(a, corner[i], corner[(i + 1) % 4]);
 }
 
-// k 番目の物（障害物は kFirstObstacle から）のアンカーを置く
+// k 番目の物（障害物は kFirstObstacle から、力の場は kFirstForce から）のアンカーを置く
 struct Placer {
 	const ANCHOR_HANDLE& handle;
 	int k;
@@ -163,6 +166,24 @@ void place_obstacle(const Placer& a, const ui::ObstacleItems& o) {
 	}
 }
 
+// 効く所の縁を描く。風の帯は、帯の両側の線と、吹く向き
+void place_force(const Placer& a, const ui::ForceItems& f) {
+	const Point center{ of(f.x), of(f.y) };
+	const float radius = of(f.size) * 0.5f;
+	if (f.kind->value == ui::kForceWind) {
+		const float direction = of(f.direction);
+		constexpr float kHalf = 300.0f;	 // 帯はどこまでも続くので、真ん中の近くだけを描く
+		for (const float side : { -radius, radius }) {
+			const Point middle = center + polar(direction + 90.0f, side);
+			line(a.handle, middle + polar(direction, -kHalf), middle + polar(direction, kHalf));
+		}
+		a.turn(kDirection, center, direction, radius + kArm);
+	} else {
+		circle(a.handle, center, radius);
+	}
+	a.move(kStart, center);
+}
+
 } // namespace
 
 void place(const FILTER_PROC_VIDEO& video) {
@@ -171,6 +192,7 @@ void place(const FILTER_PROC_VIDEO& video) {
 	const auto& ui = ui::fluid();
 	for (int k = 0; k < std::min(ui.source_count->value, kMaxSources); k++) place_source({ *a, k }, ui.source[k], video.scene->width * 0.5f, video.scene->height * 0.5f);
 	for (int k = 0; k < std::min(ui.obstacle_count->value, kMaxObstacles); k++) place_obstacle({ *a, kFirstObstacle + k }, ui.obstacle[k]);
+	for (int k = 0; k < std::min(ui.force_count->value, kMaxForces); k++) place_force({ *a, kFirstForce + k }, ui.force[k]);
 }
 
 } // namespace f2d::anchors

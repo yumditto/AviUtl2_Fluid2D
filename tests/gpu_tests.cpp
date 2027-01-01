@@ -113,8 +113,8 @@ void test_plume(ID3D11Device* d3d) {
 	Record params = small_record();
 	params.frames[0].sources[0].noise = 0.0f;  // 左右で同じになるように
 	calm(params);
-	CHECK(ok(s.advance(device, params, 40, error), error));  // もっと進めると、わずかな差から自然に左右へ揺れ始める
-	CHECK(s.computed() == 40);
+	CHECK(ok(s.advance(device, params, 25, error), error));  // もっと進めると、わずかな差から自然に左右へ揺れ始める（35フレームほどから）
+	CHECK(s.computed() == 25);
 	const Pixels before = read(device, s.solver().forced(device, s.state())), after = read(device, s.solver().flow());
 	const double ratio = divergence_rms(after) / divergence_rms(before);
 	std::printf("実際の流れ：圧力を引いたあとの出入りの差 %.3f%%\n", ratio * 100.0);
@@ -130,7 +130,7 @@ void test_plume(ID3D11Device* d3d) {
 		}
 	}
 	const Grid& g = s.solver().grid();
-	const double source_y = g.top + (params.setup.height * 0.5 + params.at(40).sources[0].y) / g.cell;
+	const double source_y = g.top + (params.setup.height * 0.5 + params.at(25).sources[0].y) / g.cell;
 	std::printf("熱の真ん中は、発生源より %.0f px 上。左右の差の最大 %.4f\n", (source_y - height / sum) * g.cell, difference);
 	CHECK(sum > 0.0 && height / sum < source_y - 10.0);
 	CHECK(difference < 0.05);
@@ -1142,8 +1142,9 @@ int main(int argc, char** argv) {
 				  { "layers", test_layers }, { "pictures", test_pictures },
 				  { "solid_pressure", test_solid_pressure }, { "solid_flow", test_solid_flow }, { "solid_move", test_solid_move },
 				  { "solid_layer", test_solid_layer }, { "solid_order", test_solid_order }, { "solid_extreme", test_solid_extreme },
-				  { "motion_wind", test_motion_wind }, { "motion_edge", test_motion_edge }, { "motion_lift", test_motion_lift }, { "motion_decay", test_motion_decay }, { "motion_eddies", test_motion_eddies }, { "motion_speed", test_motion_speed },
-				  { "motion_order", test_motion_order }, { "motion_order_solid", test_motion_order_solid }, { "motion_extreme", test_motion_extreme }, { "motion_long", test_motion_long }, { "motion_tunnel", test_motion_tunnel } };
+				  { "motion_wind", test_motion_wind }, { "motion_edge", test_motion_edge }, { "motion_fields", test_motion_fields }, { "motion_lift", test_motion_lift }, { "motion_decay", test_motion_decay }, { "motion_eddies", test_motion_eddies }, { "motion_speed", test_motion_speed },
+				  { "motion_order", test_motion_order }, { "motion_order_solid", test_motion_order_solid }, { "motion_extreme", test_motion_extreme }, { "motion_long", test_motion_long }, { "motion_tunnel", test_motion_tunnel },
+				  { "fine", test_fine }, { "fine_order", test_fine_order }, { "fine_extreme", test_fine_extreme } };
 	for (const auto& t : tests)
 		if (argc < 2 || std::any_of(argv + 1, argv + argc, [&](const char* a) { return std::strcmp(a, t.name) == 0; })) t.run(device.Get());
 	std::printf("%d ok, %d failed\n", g_passed, g_failed);

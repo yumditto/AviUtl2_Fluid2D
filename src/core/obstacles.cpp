@@ -38,6 +38,8 @@ Solids make_solids(const SimSetup& setup, const Grid& grid, const FrameParams& p
 			// 絵は、このフレームの大きさのまま使う。大きくなる速さだけを伝える
 			s.half_x = std::copysign(shapes[k].half_x, o.width);
 			s.half_y = std::copysign(shapes[k].half_y, o.height);
+			s.columns = shapes[k].columns;
+			s.rows = shapes[k].rows;
 			s.side = o.invert ? -1.0f : 1.0f;
 		} else {
 			s.half_x = std::max(width * 0.5f, thinnest);
@@ -48,6 +50,13 @@ Solids make_solids(const SimSetup& setup, const Grid& grid, const FrameParams& p
 		s.grow_y = o.kind == ObstacleKind::Circle ? s.grow_x : rate(o.dheight, height);
 	}
 	return out;
+}
+
+int count_of(const Solids& solids) {
+	int count = 0;
+	for (size_t k = 0; k < solids.size(); k++)
+		if (solids[k].kind) count = static_cast<int>(k) + 1;
+	return count;
 }
 
 } // namespace f2d
