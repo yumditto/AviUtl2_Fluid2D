@@ -62,7 +62,7 @@ bool Shape::make(Device& device, uint64_t id, const Pictures::Picture& p, double
 		for (; jump > 0; jump /= 2, now = 1 - now)
 			if (!pass(1, jump, edges[now], edges[1 - now])) return false;
 		if (!pass(2, 0, edges[now], distance_)) return false;
-		size_ = { static_cast<float>(width * 0.5 + kMargin), static_cast<float>(height * 0.5 + kMargin) };
+		size_ = { static_cast<float>(width * 0.5 + kMargin), static_cast<float>(height * 0.5 + kMargin), c.count[0], c.count[1] };
 	}
 	id_ = id;
 	made_ = asked;

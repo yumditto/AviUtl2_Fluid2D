@@ -319,7 +319,7 @@ void test_obstacles() {
 		CHECK(std::abs(s.cos - std::cos(angle)) < 1e-5f && std::abs(s.sin - std::sin(angle)) < 1e-5f);
 		CHECK(s.move_x == 180.0f && s.move_y == 0.0f && std::abs(s.spin - 270.0f / 180.0f * 3.14159265f) < 1e-4f && std::abs(s.grow_x - 90.0f / (s.half_x * 2.0f)) < 1e-4f && s.grip == 0.75f);
 	}
-	CHECK(make_solids(setup, g, p, 0)[0].kind == 0);
+	CHECK(make_solids(setup, g, p, 0)[0].kind == 0 && count_of(make_solids(setup, g, p, 0)) == 2 && count_of({}) == 0);
 
 	// 絵の大きさが分からない間は、ない物とみなす。「反転」は、外側
 	FrameParams layer;
@@ -327,8 +327,8 @@ void test_obstacles() {
 	layer.obstacles[0].invert = true;
 	layer.obstacles[0].width = -1.0f;
 	CHECK(make_solids(setup, g, layer, 0)[0].kind == 0);
-	const Solid s = make_solids(setup, g, layer, 0, { ShapeSize{ 30.0f, 20.0f } })[0];
-	CHECK(s.kind == static_cast<int>(ObstacleKind::Layer) && s.half_x == -30.0f && s.half_y == 20.0f && s.side == -1.0f);
+	const Solid s = make_solids(setup, g, layer, 0, { ShapeSize{ 30.0f, 20.0f, 64, 44 } })[0];
+	CHECK(s.kind == static_cast<int>(ObstacleKind::Layer) && s.half_x == -30.0f && s.half_y == 20.0f && s.side == -1.0f && s.columns == 64 && s.rows == 44);
 
 	// 分け方が自動なら、速く動くフレームだけ細かくする
 	setup.substeps = 0;

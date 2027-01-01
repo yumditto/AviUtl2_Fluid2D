@@ -4,12 +4,11 @@
 // 障害物があるとき（F2D_SOLID）は、4つの差のそれぞれに、間の辺の通りやすさ（いちばん細かい段では、開いている割合）も掛ける
 cbuffer Level : register(b0) {
 	int2 size;	   // この段の升目の数
-	uint color;	   // 市松模様の、どちらの升目を直すか
+	uint closed;   // 流れ出る端が1つもなければ1
 	float relax;   // いちばん粗い段で、行き過ぎさせる割合
 	float2 share;  // 横と縦の重み（ふつうは1。升目を縮めた向きだけ、少し大きい）
 	int2 low, high;	 // 端の扱い（左と上、右と下）。fluid.hlsli と同じ
-	uint closed;   // 流れ出る端が1つもなければ1
-	uint rounds;   // いちばん粗い段で、全部の升目を直す回数
+	uint2 rounds;  // x だけ使う。いちばん粗い段で、全部の升目を直す回数
 };
 static const int kOpen = 0, kWall = 1, kLoop = 2;
 

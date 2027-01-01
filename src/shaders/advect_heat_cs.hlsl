@@ -9,5 +9,6 @@ RWTexture2D<float2> result : register(u0);
 void csmain(uint3 id : SV_DispatchThreadID) {
 	const int2 c = int2(id.xy);
 	if (any(c >= cells)) return;
-	result[c] = blend(heat_around(heat, travel(velocity, float2(c) + 0.5, -dt)));
+	const float2 p = float2(c) + 0.5;
+	result[c] = blend(heat_around(heat, travel(velocity, p, -dt, near_solid(p))));
 }

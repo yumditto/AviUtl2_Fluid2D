@@ -29,7 +29,7 @@ namespace f2d::sim {
 
 namespace {
 
-constexpr int kSmooth = 2;	// 段を移る前と後に、升目の全部を直す回数
+constexpr UINT kInner = 24;	 // mg_smooth_cs が1組で書く升目の数（縦と横）
 
 // 行き過ぎさせて早く解くときの、いちばん良い割合（SOR法）。いちばんゆっくり消える波の長さで決まる
 float best_relax(int nx, int ny, const Borders& b) {
@@ -64,21 +64,23 @@ bool Multigrid::prepare(Device& device, const Grid& grid, std::wstring& error) {
 		if (split && (!create(level.nx + 1, level.ny + 1, DXGI_FORMAT_R16G16B16A16_FLOAT, level.across) || !create(level.nx + 1, level.ny + 1, DXGI_FORMAT_R16G16B16A16_FLOAT, level.down)))
 			return false;
 		if (grid.solid && i + 1 < levels.size() && (!create(width, level.ny, DXGI_FORMAT_R8_SINT, level.groups) || !create(width, level.ny, DXGI_FORMAT_R8_SINT, level.parts))) return false;
-		for (uint32_t color = 0; color < 2; color++) {
-			const Borders& b = grid.borders;
-			const auto share = [&](double cell) { return static_cast<float>((grid.cell / cell) * (grid.cell / cell)); };
-			const struct {
-				int32_t size[2];
-				uint32_t color;
-				float relax;
-				float share[2];
-				Border low[2], high[2];
-				uint32_t closed, rounds;
-			} c = { { nx, ny }, color, best_relax(nx, ny, b), { share(grid.cell_x), share(grid.cell_y) }, { b.left, b.top }, { b.right, b.bottom },
-					b.left != Border::Open && b.right != Border::Open && b.top != Border::Open && b.bottom != Border::Open, rounds_of(best_relax(nx, ny, b)) };
-			static_assert(sizeof(c) == 48);
-			if (!device.create_constants(&c, sizeof(c), level.constants[color], error)) return false;
-		}
+		if (i + 1 < levels.size() && !create(width, level.ny, DXGI_FORMAT_R32_FLOAT, level.smoothed)) return false;
+		// 並べた圧力の間の空けた所は、どの計算も書かない。いつも0
+		for (const auto* t : { &level.pressure, &level.smoothed })
+			if (const float zero[4] = {}; t->uav) device.context()->ClearUnorderedAccessViewFloat(t->uav.Get(), zero);
+		const Borders& b = grid.borders;
+		const auto share = [&](double cell) { return static_cast<float>((grid.cell / cell) * (grid.cell / cell)); };
+		const struct {
+			int32_t size[2];
+			uint32_t closed;
+			float relax;
+			float share[2];
+			Border low[2], high[2];
+			uint32_t rounds[2];
+		} c = { { nx, ny }, b.left != Border::Open && b.right != Border::Open && b.top != Border::Open && b.bottom != Border::Open, best_relax(nx, ny, b), { share(grid.cell_x), share(grid.cell_y) },
+				{ b.left, b.top }, { b.right, b.bottom }, { rounds_of(best_relax(nx, ny, b)) } };
+		static_assert(sizeof(c) == 48);
+		if (!device.create_constants(&c, sizeof(c), level.constants, error)) return false;
 		nx /= 2;
 		ny /= 2;
 	}
@@ -102,7 +104,7 @@ void Multigrid::spread_open(Device& device) {
 	for (size_t i = 0; i + 1 < levels_.size(); i++) {
 		const Level &fine = levels_[i], &coarse = levels_[i + 1];
 		const Shaders& shaders = shaders_for(fine);
-		Dispatch d = { shaders.group.Get(), { fine.constants[0].Get() }, {}, fine.groups.uav.Get(), groups_of(coarse.nx), groups_of(coarse.ny) };
+		Dispatch d = { shaders.group.Get(), { fine.constants.Get() }, {}, fine.groups.uav.Get(), groups_of(coarse.nx), groups_of(coarse.ny) };
 		set_openness(d, fine);
 		run(device, d);
 		d.shader = shaders.part.Get();
@@ -119,37 +121,31 @@ void Multigrid::spread_open(Device& device) {
 	}
 }
 
-void Multigrid::smooth(Device& device, const Level& level) const {
-	Dispatch d = { shaders_for(level).smooth.Get(), {}, { level.right.srv.Get() }, level.pressure.uav.Get(), groups_of(level.nx / 2), groups_of(level.ny) };
+void Multigrid::smooth(Device& device, const Level& level, const Device::Texture* from, const Device::Texture& to) const {
+	Dispatch d = { shaders_for(level).smooth.Get(), { level.constants.Get() }, { level.right.srv.Get(), from ? from->srv.Get() : nullptr }, to.uav.Get(), (level.nx + kInner - 1) / kInner, (level.ny + kInner - 1) / kInner };
 	set_openness(d, level);
-	for (int i = 0; i < kSmooth * 2; i++) {
-		d.constants[0] = level.constants[i % 2].Get();
-		run(device, d);
-	}
+	run(device, d);
 }
 
 void Multigrid::solve(Device& device, int cycles) {
-	const float zero[4] = {};
-	device.context()->ClearUnorderedAccessViewFloat(levels_.front().pressure.uav.Get(), zero);
 	for (int cycle = 0; cycle < cycles; cycle++) {
 		for (size_t i = 0; i + 1 < levels_.size(); i++) {
 			const Level &fine = levels_[i], &coarse = levels_[i + 1];
-			smooth(device, fine);
-			Dispatch d = { shaders_for(fine).restrict.Get(), { fine.constants[0].Get() }, { fine.right.srv.Get(), fine.pressure.srv.Get(), fine.parts.srv.Get() }, coarse.right.uav.Get(), groups_of(coarse.nx), groups_of(coarse.ny) };
+			smooth(device, fine, cycle > 0 && i == 0 ? &fine.pressure : nullptr, fine.smoothed);
+			Dispatch d = { shaders_for(fine).restrict.Get(), { fine.constants.Get() }, { fine.right.srv.Get(), fine.smoothed.srv.Get(), fine.parts.srv.Get() }, coarse.right.uav.Get(), groups_of(coarse.nx), groups_of(coarse.ny) };
 			set_openness(d, fine);
 			run(device, d);
-			device.context()->ClearUnorderedAccessViewFloat(coarse.pressure.uav.Get(), zero);
 		}
 		const Level& last = levels_.back();
-		Dispatch d = { shaders_for(last).coarse.Get(), { last.constants[0].Get() }, { last.right.srv.Get() }, last.pressure.uav.Get(), 1, 1 };
+		Dispatch d = { shaders_for(last).coarse.Get(), { last.constants.Get() }, { last.right.srv.Get() }, last.pressure.uav.Get(), 1, 1 };
 		set_openness(d, last);
 		run(device, d);
 		for (size_t i = levels_.size() - 1; i-- > 0;) {
 			const Level &fine = levels_[i], &coarse = levels_[i + 1];
-			Dispatch up = { shaders_for(fine).prolong.Get(), { fine.constants[0].Get() }, { coarse.pressure.srv.Get(), nullptr, fine.parts.srv.Get() }, fine.pressure.uav.Get(), groups_of(fine.nx), groups_of(fine.ny) };
+			Dispatch up = { shaders_for(fine).prolong.Get(), { fine.constants.Get() }, { coarse.pressure.srv.Get(), nullptr, fine.parts.srv.Get() }, fine.smoothed.uav.Get(), groups_of(fine.nx), groups_of(fine.ny) };
 			up.pictures = { nullptr, nullptr, coarse.across.srv.Get(), coarse.down.srv.Get() };
 			run(device, up);
-			smooth(device, fine);
+			smooth(device, fine, &fine.smoothed, fine.pressure);
 		}
 	}
 }

@@ -4,7 +4,7 @@ Texture2D<float2> velocity : register(t0);
 RWTexture2D<float2> result : register(u0);
 
 float carried(uint axis, float2 p) {
-	const float2 from = travel(velocity, p, -dt);
+	const float2 from = travel(velocity, p, -dt, near_solid(p));
 	return or_wind(axis, velocity_axis(velocity, axis, from), from).x;
 }
 

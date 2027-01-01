@@ -9,7 +9,9 @@ RWTexture2D<float> result : register(u0);
 float2 through(int2 c) {
 #ifdef F2D_SOLID
 	const float2 a = open[c];
-	return all(a >= 1.0) ? velocity[c] : lerp(solid_at_faces(c), velocity[c], a);
+	float2 v = velocity[c];
+	[branch] if (any(a < 1.0)) v = lerp(solid_at_faces(c), v, a);
+	return v;
 #else
 	return velocity[c];
 #endif
@@ -21,12 +23,18 @@ void csmain(uint3 id : SV_DispatchThreadID) {
 	if (any(c >= cells)) return;
 	const float2 v = through(c);
 	float sum = (through(c + int2(1, 0)).x - v.x) * slope.x + (through(c + int2(0, 1)).y - v.y) * slope.y;
+	float grown[8];	 // 発生源と力の場の、それぞれで膨らむ量
+	uint k;
+	[unroll] for (k = 0; k < 4; k++) {
+		grown[k] = 0.0;
+		[branch] if (sources[k].expand != 0.0) grown[k] = sources[k].expand * mask_at(k, float2(c) + 0.5, size);
+		grown[k + 4] = field_growth(k, to_screen(float2(c) + 0.5), around_px());
+	}
 	float room = size;
 #ifdef F2D_SOLID
-	room *= saturate(0.5 + solid_nearest(to_screen(float2(c) + 0.5)) / size);	 // 障害物の中では膨らまない
+	[branch] if (any(float4(grown[0], grown[1], grown[2], grown[3]) != 0.0) || any(float4(grown[4], grown[5], grown[6], grown[7]) != 0.0))
+		room *= saturate(0.5 + solid_nearest(to_screen(float2(c) + 0.5)) / size);	 // 障害物の中では膨らまない
 #endif
-	for (uint k = 0; k < 4; k++)
-		if (sources[k].expand != 0.0) sum -= sources[k].expand * mask_at(k, float2(c) + 0.5, size) * room;
-	for (uint n = 0; n < 4; n++) sum -= field_growth(n, to_screen(float2(c) + 0.5), around_px()) * room;
+	[unroll] for (k = 0; k < 8; k++) sum -= grown[k] * room;
 	result[c] = sum;
 }

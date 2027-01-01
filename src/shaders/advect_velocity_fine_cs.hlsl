@@ -37,16 +37,20 @@ float read_fine(uint axis, float2 p) {
 void csmain(uint3 id : SV_DispatchThreadID) {
 	if (any(int2(id.xy) > cells)) return;
 	const int2 c = face(int2(id.xy));
+#ifdef F2D_SOLID
+	// 障害物の奥は、障害物と一緒に動く。障害物が動いて空いた所の、始めの流速になる
+	if (deep_inside(near_solid(float2(c) + 0.5))) {
+		result[id.xy] = stop_at_walls(c, clamp(finite(solid_at_faces(c)), -kMaxSpeed, kMaxSpeed));
+		return;
+	}
+#endif
 	float2 v = 0.0;
 	F2D_ONE_BY_ONE for (uint axis = 0; axis < 2; axis++) {
 		if (axis == 0 ? c.y >= cells.y : c.x >= cells.x) continue;
-		const float2 from = travel(flow, float2(c) + (axis == 0 ? float2(0.0, 0.5) : float2(0.5, 0.0)), -dt);
+		const float2 p = float2(c) + (axis == 0 ? float2(0.0, 0.5) : float2(0.5, 0.0)), from = travel(flow, p, -dt, near_solid(p));
 		const float one = or_wind(axis, read_fine(axis, from), from).x;
 		v = axis == 0 ? float2(one, v.y) : float2(v.x, one);
 	}
 	v = wind + (v - wind) * flow_keep;
-#ifdef F2D_SOLID
-	if (deep_inside(float2(c) + 0.5)) v = solid_at_faces(c);  // 障害物が動いて空いた所の、始めの流速になる
-#endif
 	result[id.xy] = stop_at_walls(c, clamp(finite(v), -kMaxSpeed, kMaxSpeed));
 }

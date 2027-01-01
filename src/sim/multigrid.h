@@ -27,11 +27,12 @@ private:
 	struct Level {
 		UINT nx = 0, ny = 0;	// 升目の数
 		Device::Texture pressure, right;
+		Device::Texture smoothed;				// 粗い段へ移る前に、なめらかにした圧力。pressure とかわるがわる書く（いちばん粗い段のほか）
 		// 障害物があるときだけ（中身は shaders/multigrid.hlsli）
 		Device::Texture open;					// いちばん細かい段：辺の開いている割合
-		Device::Texture across, down;	// 粗い段：左と上の辺の通りやすさ
+		Device::Texture across, down;			// 粗い段：左と上の辺の通りやすさ
 		Device::Texture groups, parts;			// いちばん粗い段のほか：つながった組の番号と、1つ粗い段の、どちらの圧力に入るか
-		ComPtr<ID3D11Buffer> constants[2];	// 市松模様の色ごと
+		ComPtr<ID3D11Buffer> constants;
 	};
 	// 段の大きさや障害物のあるなしで、使い分けるシェーダーの組
 	struct Shaders {
@@ -39,7 +40,8 @@ private:
 	};
 	const Shaders& shaders_for(const Level& fine) const { return solid_ && &fine != &levels_.front() ? split_ : first_; }
 	static void set_openness(Dispatch& dispatch, const Level& level);
-	void smooth(Device& device, const Level& level) const;
+	// from を、全部の升目を2回直して to に書く。from がなければ、0から始める
+	void smooth(Device& device, const Level& level, const Device::Texture* from, const Device::Texture& to) const;
 
 	std::vector<Level> levels_;	 // 細かい方から
 	bool solid_ = false;

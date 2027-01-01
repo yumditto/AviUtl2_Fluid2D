@@ -48,8 +48,17 @@ void csmain(uint3 id : SV_DispatchThreadID) {
 	result.GetDimensions(count.x, count.y);
 	if (any(id.xy >= count)) return;
 	const float2 p = (float2(id.xy) + 0.5) * texel / cell;
-	const float2 from = travel(velocity, p, -dt), carried = way_to(from, p) * cell;
-	const float2 at = clear_of_solids(from, 1.5 * texel.x) * cell / texel;	// 縁に近すぎると、障害物の中の画素も混ざって、縁に点々が出る
+	const Near near = near_solid(p);
+	if (deep_inside(near)) {
+		result[id.xy] = 0.0;
+#ifdef F2D_TINT
+		tint_result[id.xy] = 0.0;
+#endif
+		return;
+	}
+	const float2 from = travel(velocity, p, -dt, near), carried = way_to(from, p) * cell;
+	// 縁に近すぎると、障害物の中の画素も混ざって、縁に点々が出る。縁までの距離は、進んだ分しか縮まない（絵の距離は少しずれるので、2倍みておく）
+	const float2 at = clear_of_solids(from, 1.5 * texel.x, near.away - 2.0 * length(carried)) * cell / texel;
 	const float left = smoke_keep * field_keep(to_screen(p), around_px(), dt);	// 消えずに残る割合
 	float4 v = smoke_at(smoke, at, int2(count)) * left;
 #ifdef F2D_TINT
@@ -68,9 +77,8 @@ void csmain(uint3 id : SV_DispatchThreadID) {
 #endif
 		v = max(v, mine * sources[k].smoke * source.a);
 	}
-	const float keep = deep_inside(p) ? 0.0 : 1.0;
-	result[id.xy] = clamp(finite(v), 0.0, kMaxAmount) * keep;
+	result[id.xy] = clamp(finite(v), 0.0, kMaxAmount);
 #ifdef F2D_TINT
-	tint_result[id.xy] = float4(clamp(finite(color.rgbb).rgb, 0.0, kMaxAmount) * keep, 0.0);
+	tint_result[id.xy] = float4(clamp(finite(color.rgbb).rgb, 0.0, kMaxAmount), 0.0);
 #endif
 }

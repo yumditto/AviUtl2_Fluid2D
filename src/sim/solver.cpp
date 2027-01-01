@@ -215,7 +215,11 @@ bool Solver::use(Device& device, const SimSetup& setup, const FrameParams& p, in
 		const Emitters emitters = make_emitters(setup, grid_, moving, frame, i, layers);
 		if (!constants(emitters, step.source_constants) || !constants(make_motion(setup, grid_, moving, frame, i), step.motion_constants)) return false;
 		step.solids = make_solids(setup, grid_, moving, i, shapes);
-		if (grid_.solid && !constants(step.solids, step.solid_constants)) return false;
+		const struct {	// solids.hlsli の Solids と同じ並び
+			Solids solids;
+			int32_t count, unused[3];
+		} solid_constants{ step.solids, count_of(step.solids), {} };
+		if (grid_.solid && !constants(solid_constants, step.solid_constants)) return false;
 	}
 	values_ = hash_text(bytes);
 	used_ = std::move(asked);
