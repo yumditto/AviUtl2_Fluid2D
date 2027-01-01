@@ -35,7 +35,7 @@ Record solid_record(ObstacleKind kind) {
 	o.width = o.height = 60.0f;
 	auto& s = r.frames[0].sources[0];
 	s.noise = 0.0f;
-	return r;
+	return calm(r);
 }
 
 double total(const Pixels& p) {
@@ -274,7 +274,7 @@ void test_solid_flow(ID3D11Device* d3d) {
 		auto& o = r.frames[0].obstacles[0];
 		o.x = -60.0f + edge * 0.5f, o.y = -30.0f + edge * 0.5f, o.width = 200.0f + edge, o.height = 40.0f + edge;
 		auto& bottom = r.frames[0].sources[0];
-		bottom.kind = SourceKind::Edge, bottom.speed = 120.0f, bottom.heat = 0.6f;
+		bottom.kind = SourceKind::Edge, bottom.speed = 120.0f, bottom.heat = 0.375f;
 		Simulation corner;
 		CHECK(ok(corner.advance(device, r, 60, error), error));
 		const Pixels v = read(device, corner.state().velocity);
@@ -422,7 +422,7 @@ void test_solid_layer(ID3D11Device* d3d) {
 	CHECK(ok(pictures.add(device, 3, disc.Get(), Channel::Alpha, 1.0, -1, error), error));
 	hole.picture = 3, hole.body = 1, hole.width = hole.height = 1.0f, hole.invert = true;
 	bowl.setup.preroll = 0.5;
-	bowl.frames[0].buoyancy = 8.0;
+	bowl.frames[0].buoyancy = 5.0;	// これより強いと流れが乱れ、わずかな違いで、でこぼこの値が大きく変わる
 	auto& jet = bowl.frames[0].sources[0];
 	jet.y = 60.0f, jet.size = 20.0f, jet.blur = 10.0f, jet.speed = 400.0f;
 	Simulation s;
@@ -449,7 +449,7 @@ void test_solid_layer(ID3D11Device* d3d) {
 		std::printf("縁を流れる煙のでこぼこ（%d フレーム目）：%.4f\n", frame, rough);
 		most = std::max(most, rough);
 	}
-	CHECK(most < 0.08);  // 縁の近くの歩みを分けないと、0.12になる
+	CHECK(most < 0.08);  // 発生源を少しずつずらしても0.025〜0.040。縁の近くの歩みを分けないと、0.09〜0.13になる
 }
 
 // 動く障害物があっても、どの順番で計算しても1ビットも違わない

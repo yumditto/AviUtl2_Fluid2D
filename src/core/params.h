@@ -84,11 +84,25 @@ struct ObstacleParams {
 
 // フレームごとに変わってよい値（移動や中間点を付けられる項目）
 struct FrameParams {
+	double speed = 1.0;		// 速さ（1 = 100%）。0なら止まる
 	double buoyancy = 1.0;	// 上がる力（1 = 100%）
+	double weight = 0.0;	// 重さ（1 = 100%）
+	double up = -90.0;		// 上の向き
+	double swirl = 0.2;		// 渦（1 = 画面の100）
 	double cooling = 2.0;	// 冷める時間（秒）。0は「冷めない」
 	double fade = 4.0;		// 消える時間（秒）。0は「消えない」
+	double damping = 0.0;	// 止まる時間（秒）。0は「止まらない」
+	double wind = 0.0, wind_direction = 0.0;	// 風（px/秒）と、風の向き
+	double viscosity = 0.0, diffusion = 0.0;	// 粘りと広がり（1 = 画面の100）
+	// 乱れ（1 = 画面の100）と、その模様の大きさ（px）・変化（1 = 100%）・細かさ・シード
+	double turbulence = 0.15, turb_size = 200.0, turb_change = 1.0, turb_detail = 3.0, turb_seed = 0.0;
+	bool turb_inside = true;  // 煙の中だけを乱す
 	std::array<SourceParams, kMaxSources> sources = { SourceParams{ SourceKind::Point } };
 	std::array<ObstacleParams, kMaxObstacles> obstacles;
+	// 前のフレームからのつながり（link_motion が入れる）
+	double clock = 0.0;		 // 流れの時計が、このフレームの終わりに、始まりからの時間よりどれだけ進んでいるか（秒）。「速さ」が100%なら0
+	double turb_clock = 0.0;  // 乱流の模様の時計も同じ。「変化」も100%なら0
+	double gust_x = 0.0, gust_y = 0.0;	// 前のフレームから、風がどれだけ変わったか（px/秒）
 
 	bool operator==(const FrameParams&) const = default;
 };

@@ -25,11 +25,12 @@ endif()
 
 if(WIN32 AND NOT F2D_FAKE_SHADERS)
 	# 計算シェーダー（ソフトウェアのGPU = WARP で動かす）
-	add_executable(f2d_gpu_tests gpu_tests.cpp gpu_solid_tests.cpp)
+	add_executable(f2d_gpu_tests gpu_tests.cpp gpu_motion_tests.cpp gpu_solid_tests.cpp)
 	target_link_libraries(f2d_gpu_tests PRIVATE f2dsim d3d11 dxgi)
 	# 長いので、名前ごとに分けて並べて動かす（ctest -j）
 	foreach(name pressure plume order order_busy cache change fingerprint wait pool shortage extreme extreme_closed long long_closed smoke look device shapes emission borders drag layers pictures
-			solid_pressure solid_flow solid_move solid_layer solid_order solid_extreme)
+			solid_pressure solid_flow solid_move solid_layer solid_order solid_extreme
+			motion_wind motion_edge motion_lift motion_decay motion_eddies motion_speed motion_order motion_order_solid motion_extreme motion_long motion_tunnel)
 		add_test(NAME gpu_${name} COMMAND f2d_gpu_tests ${name})
 	endforeach()
 	set_tests_properties(gpu_wait gpu_drag PROPERTIES RUN_SERIAL TRUE)  # 時間を測る
@@ -44,7 +45,7 @@ if(WIN32 AND NOT F2D_FAKE_SHADERS)
 		if(MINGW)
 			target_link_options(f2d_smoke PRIVATE -municode)
 		endif()
-		foreach(name play sources moves wait layers remade copied groups obstacles past times)
+		foreach(name play sources moves motion wait layers remade copied groups obstacles past times)
 			add_test(NAME plugin_${name} COMMAND f2d_smoke $<TARGET_FILE:f2dplugin> ${name})
 		endforeach()
 		set_tests_properties(plugin_wait PROPERTIES RUN_SERIAL TRUE)  # 時間を測る

@@ -64,6 +64,12 @@ inline Record small_record() {
 	return r;
 }
 
+// 渦と乱れをなくす（式のとおりの流れか、左右で同じかなどを見るとき）
+inline Record& calm(Record& r) {
+	for (FrameParams& p : r.frames) p.swirl = p.turbulence = 0.0;
+	return r;
+}
+
 // 端の扱い（左・上・右・下）
 inline constexpr Borders kWalls{ Border::Wall, Border::Wall, Border::Wall, Border::Wall }, kLoops{ Border::Loop, Border::Loop, Border::Loop, Border::Loop },
 	kFloor{ Border::Open, Border::Open, Border::Open, Border::Wall }, kTunnel{ Border::Loop, Border::Wall, Border::Loop, Border::Open },
@@ -94,6 +100,19 @@ inline ComPtr<ID3D11Texture2D> paint(Device& device, UINT width, UINT height, co
 
 // どの順番で計算しても同じになるか（gpu_tests.cpp）
 void check_order(ID3D11Device* d3d, const Record& params);
+
+// gpu_motion_tests.cpp
+void test_motion_wind(ID3D11Device* d3d);
+void test_motion_edge(ID3D11Device* d3d);
+void test_motion_lift(ID3D11Device* d3d);
+void test_motion_decay(ID3D11Device* d3d);
+void test_motion_eddies(ID3D11Device* d3d);
+void test_motion_speed(ID3D11Device* d3d);
+void test_motion_order(ID3D11Device* d3d);
+void test_motion_order_solid(ID3D11Device* d3d);
+void test_motion_extreme(ID3D11Device* d3d);
+void test_motion_long(ID3D11Device* d3d);
+void test_motion_tunnel(ID3D11Device* d3d);
 
 // gpu_solid_tests.cpp
 void test_solid_pressure(ID3D11Device* d3d);

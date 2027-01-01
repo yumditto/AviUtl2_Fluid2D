@@ -69,7 +69,7 @@ bool Simulation::start_from(Device& device, int target, int& frame, std::wstring
 	FluidState state;
 	if (!take_vram(device, target, std::nullopt, state, error)) return false;
 	if (nearest) state.copy_from(device, states_.memory().at(frame));
-	else state.clear(device);
+	else state.clear(device, wind_of(record_->at(frame)));
 	states_.put_vram(frame, std::move(state));
 	return true;
 }

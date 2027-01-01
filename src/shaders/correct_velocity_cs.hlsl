@@ -1,4 +1,4 @@
-// 流速を流す（2回目、MacCormack）：1回目の結果を逆に流して元と比べ、ずれの半分を直す。まわりの4つの値は超えさせない
+// 流速を流す（2回目、MacCormack）：1回目の結果を逆に流して元と比べ、ずれの半分を直す。まわりの4つの値は超えさせない。止まるのもここ
 #include "solids.hlsli"
 Texture2D<float2> velocity : register(t0);	// 流す前
 Texture2D<float2> moved : register(t1);		// 1回目の結果
@@ -8,7 +8,7 @@ float corrected(uint axis, int2 c, float2 p) {
 	float2 f, from, to;
 	travel_both(velocity, p, dt, from, to);
 	const float v = moved[c][axis] + 0.5 * (velocity[c][axis] - velocity_axis(moved, axis, to));
-	const float4 near = velocity_around(velocity, axis, from, f) * still_outside(from);
+	const float4 near = or_wind(axis, velocity_around(velocity, axis, from, f), from);
 	return clamp(v, min(min(near.x, near.y), min(near.z, near.w)), max(max(near.x, near.y), max(near.z, near.w)));
 }
 
@@ -22,6 +22,7 @@ void csmain(uint3 id : SV_DispatchThreadID) {
 		const float one = corrected(axis, c, float2(c) + (axis == 0 ? float2(0.0, 0.5) : float2(0.5, 0.0)));
 		v = axis == 0 ? float2(one, v.y) : float2(v.x, one);
 	}
+	v = wind + (v - wind) * flow_keep;
 #ifdef F2D_SOLID
 	if (deep_inside(float2(c) + 0.5)) v = solid_at_faces(c);  // 障害物が動いて空いた所の、始めの流速になる
 #endif

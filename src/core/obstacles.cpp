@@ -11,7 +11,9 @@ namespace f2d {
 Solids make_solids(const SimSetup& setup, const Grid& grid, const FrameParams& params, int step, const ShapeSizes& shapes) {
 	constexpr float kRadian = std::numbers::pi_v<float> / 180.0f;
 	const Stepping t = make_stepping(setup, params);
-	const float per_second = static_cast<float>(1.0 / t.frame_time);
+	// 流れの時計で測った速さにする。「速さ」を遅くしても、障害物は画面で見える速さで煙を押す
+	// ただし、とても遅いときは4倍まで（あとで「速さ」を戻したとき、押された流れが突風になるため）
+	const float per_second = static_cast<float>(1.0 / (t.frame_time * std::max(params.speed, 0.25)));
 	const float left = 1.0f - static_cast<float>(step + 1) / static_cast<float>(t.substeps);  // フレームの終わりまで、あとどれだけか
 	// 升目より細い障害物は、流れを止められない。升目1つ半まで太くする（絵の形にはしない）
 	const float thinnest = static_cast<float>(grid.cell) * 0.75f;

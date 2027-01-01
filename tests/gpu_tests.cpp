@@ -112,6 +112,7 @@ void test_plume(ID3D11Device* d3d) {
 	Simulation s;
 	Record params = small_record();
 	params.frames[0].sources[0].noise = 0.0f;  // 左右で同じになるように
+	calm(params);
 	CHECK(ok(s.advance(device, params, 40, error), error));  // もっと進めると、わずかな差から自然に左右へ揺れ始める
 	CHECK(s.computed() == 40);
 	const Pixels before = read(device, s.solver().forced(device, s.state())), after = read(device, s.solver().flow());
@@ -585,7 +586,7 @@ void check_long(ID3D11Device* d3d, const Borders& borders) {
 		}
 		const double count = static_cast<double>(v.values.size() / 2);
 		std::printf("%2d秒後の流速の平均：横 %.0f、縦 %.0f px/秒\n", second, x / count, y / count);
-		CHECK(std::hypot(x / count, y / count) < 150.0);
+		CHECK(std::hypot(x / count, y / count) < 190.0);  // 上がる力100%を1.6倍にしたとき（v0.4.0）、流れの速さに合わせて√1.6倍に広げた。1分続けても、増え続けない
 	}
 }
 void test_long(ID3D11Device* d3d) { check_long(d3d, {}); }
@@ -1047,6 +1048,7 @@ void test_borders(ID3D11Device* d3d) {
 	// つながる画面では、発生源を横へ半分ずらしても、絵がずれるだけ
 	Record a = small_record();
 	a.setup.borders = kLoops;
+	calm(a);  // 乱流の模様は、発生源と一緒にずれない
 	a.frames[0].sources[0].x = -80.0f;
 	a.frames[0].sources[0].noise_size = 20.0f;
 	Record b = a;
@@ -1139,7 +1141,9 @@ int main(int argc, char** argv) {
 				  { "shapes", test_shapes }, { "emission", test_emission }, { "borders", test_borders }, { "drag", test_drag },
 				  { "layers", test_layers }, { "pictures", test_pictures },
 				  { "solid_pressure", test_solid_pressure }, { "solid_flow", test_solid_flow }, { "solid_move", test_solid_move },
-				  { "solid_layer", test_solid_layer }, { "solid_order", test_solid_order }, { "solid_extreme", test_solid_extreme } };
+				  { "solid_layer", test_solid_layer }, { "solid_order", test_solid_order }, { "solid_extreme", test_solid_extreme },
+				  { "motion_wind", test_motion_wind }, { "motion_edge", test_motion_edge }, { "motion_lift", test_motion_lift }, { "motion_decay", test_motion_decay }, { "motion_eddies", test_motion_eddies }, { "motion_speed", test_motion_speed },
+				  { "motion_order", test_motion_order }, { "motion_order_solid", test_motion_order_solid }, { "motion_extreme", test_motion_extreme }, { "motion_long", test_motion_long }, { "motion_tunnel", test_motion_tunnel } };
 	for (const auto& t : tests)
 		if (argc < 2 || std::any_of(argv + 1, argv + argc, [&](const char* a) { return std::strcmp(a, t.name) == 0; })) t.run(device.Get());
 	std::printf("%d ok, %d failed\n", g_passed, g_failed);

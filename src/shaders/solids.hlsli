@@ -130,7 +130,8 @@ float2 travel(Texture2D<float2> image, float2 p, float time) {
 	int steps = 1;
 	[branch] if (away < 4.0 * size) steps = clamp(int(ceil(length(velocity_at(image, p)) * abs(time) / size * 1.5)), 1, 8);
 	float2 end = p;
-	[loop] for (int n = 0; n < steps; n++) end = trace(image, end, time / float(steps));
+	[branch] if (steps == 1) end = drift(image, p, time);
+	else [loop] for (int n = 0; n < steps; n++) end = trace(image, end, time / float(steps));
 	const float2 way = way_to(p, end);
 	// 障害物も一緒に動いているので、障害物から見た道のりで当たるかを調べる
 	const float2 seen = way * cell - solid_velocity(k, s) * time;
@@ -169,7 +170,7 @@ bool deep_inside(float2 p) { return solid_nearest(to_screen(p)) < -4.0 * size; }
 
 #else
 #define F2D_ONE_BY_ONE [unroll]
-float2 travel(Texture2D<float2> image, float2 p, float time) { return trace(image, p, time); }
+float2 travel(Texture2D<float2> image, float2 p, float time) { return drift(image, p, time); }
 float2 clear_of_solids(float2 p, float least) { return p; }
 bool deep_inside(float2 p) { return false; }
 #endif

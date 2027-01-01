@@ -148,9 +148,9 @@ StateScope::~StateScope() {
 
 void run(Device& device, const Dispatch& d) {
 	ID3D11DeviceContext* context = device.context();
-	std::array<ID3D11ShaderResourceView*, 12> views{};
-	static_assert(views.size() == std::tuple_size_v<decltype(d.inputs)> + std::tuple_size_v<decltype(d.pictures)> + std::tuple_size_v<decltype(d.shapes)>);
-	std::copy(d.shapes.begin(), d.shapes.end(), std::copy(d.pictures.begin(), d.pictures.end(), std::copy(d.inputs.begin(), d.inputs.end(), views.begin())));
+	std::array<ID3D11ShaderResourceView*, 13> views{};
+	static_assert(views.size() == std::tuple_size_v<decltype(d.inputs)> + std::tuple_size_v<decltype(d.pictures)> + std::tuple_size_v<decltype(d.shapes)> + 1);
+	*std::copy(d.shapes.begin(), d.shapes.end(), std::copy(d.pictures.begin(), d.pictures.end(), std::copy(d.inputs.begin(), d.inputs.end(), views.begin()))) = d.eddies;
 	context->CSSetShader(d.shader, nullptr, 0);
 	context->CSSetConstantBuffers(0, static_cast<UINT>(d.constants.size()), d.constants.data());
 	context->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());

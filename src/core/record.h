@@ -14,11 +14,17 @@ struct Record {
 
 	// 始まる前（マイナス）は、始まりの値
 	const FrameParams& at(int frame) const;
-	// 発生源と障害物の、前のフレームからの動きを入れる。全部のフレームの位置を入れてから、shorten の前に呼ぶ
+	// 前のフレームからのつながり（発生源と障害物の動き、流れの時計、風の変わった分）を入れる
+	// 全部のフレームの値を入れてから、shorten の前に呼ぶ
 	void link_motion();
 	// 後ろの同じ値を省く
 	void shorten();
 };
+
+// このフレームでは効かない値を、初期値にそろえる（変えても計算し直さないように）。first は、始まりのフレームか
+void settle(FrameParams& params, bool first);
+// 値がずっと同じでも、フレームごとに計算が変わるか（流れの時計が、始まりからの時間とずれていく）
+bool drifts(const FrameParams& params);
 
 constexpr int kNoChange = std::numeric_limits<int>::max();
 // 値が違う最初のフレーム。始まる前の計算から違うときは0、同じなら kNoChange

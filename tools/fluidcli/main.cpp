@@ -2,6 +2,7 @@
 //   fluidcli 出力先のフォルダー [名前=値 …]
 //   例：fluidcli out width=1280 height=720 last=119 view=velocity,heat
 //   x=-500,500 のように2つ書くと、最初のフレームから最後のフレームまで、まっすぐ動かす
+//   「速さ」は flow_speed、「渦」は swirl、「乱れ」は turbulence（1=画面の100）。ほかの名前は、下の tracks を見る
 //   発生源は4つまで。2.x=100 のように、番号を付けて書く（1番目は付けなくてよい）。kind は point・line・ring・box・bottom・top・left・right・layer
 //   layer は picture=名前 picture_size=幅x高さ channel=alpha（luma・color）で、RGBA 8bit をそのまま並べたファイル（乗算しないアルファ）を発生源にする
 //   名前に %d があれば、フレームの番号に置きかえて、フレームごとに読む。box_width・box_height は拡大率（1=等倍）
@@ -86,7 +87,12 @@ int main(int argc, char** argv) {
 	std::map<std::string, int*> ints = { { "width", &setup.width }, { "height", &setup.height }, { "rate", &setup.rate }, { "scale", &setup.scale },
 										 { "first", &first },		{ "last", &last },			 { "step", &step },		  { "substeps", &setup.substeps } };
 	std::map<std::string, double*> numbers = { { "cell", &setup.cell }, { "texel", &setup.texel }, { "preroll", &setup.preroll }, { "density", &look_params.density } };
-	const std::map<std::string, double FrameParams::*> tracks = { { "buoyancy", &FrameParams::buoyancy }, { "cooling", &FrameParams::cooling }, { "fade", &FrameParams::fade } };
+	const std::map<std::string, double FrameParams::*> tracks = {
+		{ "flow_speed", &FrameParams::speed }, { "buoyancy", &FrameParams::buoyancy }, { "weight", &FrameParams::weight }, { "up", &FrameParams::up }, { "swirl", &FrameParams::swirl },
+		{ "cooling", &FrameParams::cooling }, { "fade", &FrameParams::fade }, { "damping", &FrameParams::damping }, { "wind", &FrameParams::wind }, { "wind_direction", &FrameParams::wind_direction },
+		{ "viscosity", &FrameParams::viscosity }, { "diffusion", &FrameParams::diffusion }, { "turbulence", &FrameParams::turbulence }, { "turb_size", &FrameParams::turb_size },
+		{ "turb_change", &FrameParams::turb_change }, { "turb_detail", &FrameParams::turb_detail }, { "turb_seed", &FrameParams::turb_seed },
+	};
 	using S = SourceParams;
 	const std::map<std::string, float S::*> source_tracks = {
 		{ "x", &S::x },			  { "y", &S::y },			{ "x2", &S::x2 },				{ "y2", &S::y2 },		{ "size", &S::size },	{ "box_width", &S::width },
@@ -164,6 +170,7 @@ int main(int argc, char** argv) {
 			for (std::string v; std::getline(names, v, ',');)
 				if (views.count(v)) outputs.push_back({ v, views.at(v) });
 		}
+		else if (name == "turb_inside") begin.turb_inside = value == "1";
 		else if (name == "gpu") hardware = value == "1";
 		else return fail(L"分からない引数がある");
 	}
