@@ -547,6 +547,69 @@ void drag(int index, float x, float y) {
 	a->second.moved(&section);
 }
 
+// 見た目だけの項目。どれを変えても絵が変わり、流れは計算し直さない
+void test_looks(void* fluid) {
+	constexpr int kFrame = kStart + 20;
+	const auto track = [](const wchar_t* name) { return item<FILTER_ITEM_TRACK>(0, name); };
+	const auto first = draw(0, kFrame, fluid);
+	const int before = clear_cache();
+	const auto again = draw(0, kFrame, fluid);
+	check(again == first, "計算し直しても同じ絵");
+	const auto differs = [&](const std::vector<float>& from, const std::string& name) {
+		const auto now = draw(0, kFrame, fluid);
+		check(now != from, "絵が変わる：" + name);
+		return now;
+	};
+	const auto try_track = [&](const wchar_t* name, double value, const std::vector<float>& from) {
+		auto* const t = track(name);
+		const double old = std::exchange(t->value, value);
+		differs(from, narrow(name));
+		t->value = old;
+	};
+	for (const auto& [name, value] : { std::pair(L"濃さ", 50.0), std::pair(L"光と影::コントラスト", 200.0), std::pair(L"光と影::縁の柔らかさ", 0.0), std::pair(L"光と影::縁の柔らかさ", 100.0), std::pair(L"光と影::影の濃さ", 0.0),
+									   std::pair(L"光と影::ライトの向き", 90.0), std::pair(L"光と影::ライトの強さ", 200.0), std::pair(L"光と影::立体感", 100.0), std::pair(L"仕上げ::露出", 2.0), std::pair(L"仕上げ::光のにじみ", 100.0) })
+		try_track(name, value, first);
+	for (const wchar_t* name : { L"発生源1::色", L"光と影::影の色", L"光と影::ライトの色" }) {
+		auto* const color = item<FILTER_ITEM_COLOR>(0, name);
+		const auto old = std::exchange(color->value, FILTER_ITEM_COLOR::VALUE(PIXEL_RGBA::FROM_CODE(0xff4020)));
+		differs(first, narrow(name));
+		color->value = old;
+	}
+	track(L"仕上げ::光のにじみ")->value = 100.0;
+	const auto glowing = draw(0, kFrame, fluid);
+	try_track(L"仕上げ::にじみの広さ", 10.0, glowing);
+	track(L"仕上げ::光のにじみ")->value = 0.0;
+
+	// 塗り方とグラデーション
+	auto* const paint = item<FILTER_ITEM_SELECT>(0, L"色::塗り方");
+	auto* const gradient = item<FILTER_ITEM_COLOR_LIST<8>>(0, L"色::グラデーション");
+	try_track(L"色::幅", 50.0, {});
+	check(draw(0, kFrame, fluid) == first, "「発生源の色」では、「幅」は効かない");
+	std::vector<std::vector<float>> painted = { first };
+	for (int i = 1; i <= 3; i++) {
+		paint->value = i;
+		painted.push_back(differs(painted.back(), "塗り方 " + std::to_string(i)));
+	}
+	check(painted[1] != painted[3], "濃さと速さは、違う塗り方");
+	paint->value = 1;
+	try_track(L"色::幅", 50.0, painted[1]);
+	const auto old = gradient->value[2];
+	gradient->value[2].color = PIXEL_RGBA::FROM_CODE(0x00ff00);
+	differs(painted[1], "グラデーションの色");
+	std::swap(gradient->value[0], gradient->value[2]);	// 位置の順に並んでいなくても、同じ
+	const auto swapped = draw(0, kFrame, fluid);
+	std::swap(gradient->value[0], gradient->value[2]);
+	check(swapped == draw(0, kFrame, fluid), "グラデーションの並び順");
+	gradient->value[2] = old;
+	gradient->num = 0;
+	check(draw(0, kFrame, fluid) == first, "色が1つもなければ、発生源の色");
+	gradient->num = 3;
+	paint->value = 0;
+	check(draw(0, kFrame, fluid) == first, "戻せば元の絵");
+	check(clear_cache() - before == 60 + 20, "見た目だけの項目では、計算し直さない");
+	check(g_log.back().find("描く時間は平均") != std::string::npos, "「キャッシュを消す」のログに、絵を描く時間も出す");
+}
+
 // 発生源4つ、アンカー、画面の端
 void test_sources(void* fluid) {
 	constexpr int kFrame = kStart + 5, kSteps = 60 + 5;
@@ -1346,7 +1409,7 @@ void test_play(void* fluid) {
 	const auto& last = played.rbegin()->second;
 	check(last.size() == static_cast<size_t>(kWidth * kHeight * 4), "流体の大きさは画面と同じ");
 	const size_t source = (static_cast<size_t>(kHeight / 2 + 50) * kWidth + kWidth / 2) * 4;  // 発生源の真ん中
-	check(last[source] > 0.9f && last[source + 3] > 0.9f && last[3] == 0.0f, "発生源に煙があり、隅は透明");
+	check(last[source] > 0.6f && last[source + 3] > 0.9f && last[3] == 0.0f, "発生源に煙があり（影で少し暗い）、隅は透明");
 	check(played.begin()->second != last, "時間がたつと変わる");
 	// 戻っても、別の順でも同じ絵
 	for (auto i = played.rbegin(); i != played.rend(); ++i) check(draw(0, i->first, fluid) == i->second, "逆順で同じ絵");
@@ -1821,6 +1884,7 @@ bool run(const wchar_t* path, const std::wstring& name) {
 	};
 	// 設定を続けて変えると短く待つので、書き出しにして、いつも最後まで計算させる
 	test(L"play", test_play, EDIT_HANDLE::EDIT_STATE_EDIT);
+	test(L"looks", test_looks, EDIT_HANDLE::EDIT_STATE_SAVE);
 	test(L"sources", test_sources, EDIT_HANDLE::EDIT_STATE_SAVE);
 	test(L"moves", test_moves, EDIT_HANDLE::EDIT_STATE_SAVE);
 	test(L"wait", test_wait, EDIT_HANDLE::EDIT_STATE_EDIT);

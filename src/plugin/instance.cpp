@@ -62,9 +62,7 @@ void TimeLog::add(double ms, const SimSetup& setup, const Grid& grid, bool quiet
 	sum_ += ms;
 	most_ = std::max(most_, ms);
 	Total& total = totals_[(grid.fine ? 2 : 0) + (grid.solid ? 1 : 0)];
-	total.sum += ms;
-	total.most = std::max(total.most, ms);
-	total.count++;
+	total.add(ms);
 	if (++count_ < next_ || quiet) return;
 	const Stepping s = make_stepping(setup);
 	log::info(L"計算の時間：1フレーム 平均 %.2f ms、最大 %.2f ms（%d フレーム、画面 %dx%d、升目 %dx%d、分割 %d）", sum_ / count_, most_, count_, width_, height_,
@@ -76,8 +74,8 @@ void TimeLog::add(double ms, const SimSetup& setup, const Grid& grid, bool quiet
 
 namespace {
 
-// 「キャッシュを消す」のログに出す、計算の時間。まだなければ空
-std::wstring text_of(const TimeLog::Totals& totals) {
+// 「キャッシュを消す」のログに出す、計算と、絵を描く時間。まだなければ空
+std::wstring text_of(const TimeLog::Totals& totals, const TimeLog::Total& drawing) {
 	static constexpr std::array<const wchar_t*, 4> kNames = { L"標準", L"標準・障害物あり", L"高品質", L"高品質・障害物あり" };
 	std::wstring all;
 	for (size_t i = 0; i < totals.size(); i++) {
@@ -86,6 +84,11 @@ std::wstring text_of(const TimeLog::Totals& totals) {
 		wchar_t text[96];
 		std::swprintf(text, std::size(text), L"平均 %.2f ms、最大 %.2f ms（%ls）", t.sum / t.count, t.most, kNames[i]);
 		all += (all.empty() ? L"。計算の時間は" : L"、") + std::wstring(text);
+	}
+	if (drawing.count) {
+		wchar_t text[96];
+		std::swprintf(text, std::size(text), L"。描く時間は平均 %.2f ms、最大 %.2f ms", drawing.sum / drawing.count, drawing.most);
+		all += text;
 	}
 	return all;
 }
@@ -112,12 +115,8 @@ void Instance::clear(Cleared& sum) {
 	sum.different += same.different;
 	sum.most = std::max(sum.most, same.most);
 	sum.origins.insert(sum.origins.end(), origins.begin(), origins.end());
-	for (size_t i = 0; i < sum.times.size(); i++) {
-		const TimeLog::Total& t = times.totals()[i];
-		sum.times[i].sum += t.sum;
-		sum.times[i].most = std::max(sum.times[i].most, t.most);
-		sum.times[i].count += t.count;
-	}
+	for (size_t i = 0; i < sum.times.size(); i++) sum.times[i] += times.totals()[i];
+	sum.draw_times += draw_times;
 	// 過去の絵は、消すとまた描かれるまで作れないので残す
 	sum.pictures += layers.pictures.count();
 	sum.picture_bytes += layers.pictures.bytes();
@@ -201,7 +200,13 @@ bool Instance::show(const Work& work, ID3D11Texture2D* target, const Draw& draw,
 	for (const double ms : simulation.take_times()) times.add(ms, work.record->setup, simulation.solver().grid(), index != 0);
 	report_differences();
 	if (!target) return true;
-	if (!draw(simulation, target, error)) return false;
+	if (draw_generation != device.generation()) draw_clock = {};
+	draw_generation = device.generation();
+	draw_clock.begin(device);
+	const bool drawn = draw(simulation, target, error);
+	draw_clock.end(device);
+	for (double ms = 0.0; draw_clock.take(device, ms);) draw_times.add(ms);
+	if (!drawn) return false;
 	if (items.view->value == ui::kViewCache) overlay::draw_cache(device, target, read_cache(simulation, work.count, work.now));
 	if (work.job.running && !work.job.asked) {
 		overlay::draw_progress(device, target, L"事前計算中", work.job.done, work.job.total);
@@ -257,7 +262,7 @@ bool Effect::clear() {
 	const std::wstring together = all_.size() > 1 ? L"、" + std::to_wstring(all_.size()) + L"個の合計" : L"";
 	const std::wstring kept = sum.pictures ? L"。過去の絵 " + std::to_wstring(sum.pictures) + L" 枚 " + std::to_wstring(std::lround(sum.picture_bytes / 1e6)) + L" MB は残した" : L"";
 	log::info(L"キャッシュを消した（%ls%ls）：VRAM %d フレーム分 %.0f MB、メモリ %d フレーム分 %.0f MB。計算した数 %lld、そのうち前の結果と比べた数 %lld、違った数 %ls%ls%ls", items_.name, together.c_str(), static_cast<int>(sum.vram),
-			  sum.vram_bytes / 1e6, static_cast<int>(sum.memory), sum.memory_bytes / 1e6, sum.computed, sum.compared, different.c_str(), text_of(sum.times).c_str(), kept.c_str());
+			  sum.vram_bytes / 1e6, static_cast<int>(sum.memory), sum.memory_bytes / 1e6, sum.computed, sum.compared, different.c_str(), text_of(sum.times, sum.draw_times).c_str(), kept.c_str());
 	return true;
 }
 

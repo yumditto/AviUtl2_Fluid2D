@@ -1,6 +1,7 @@
 // 「流体」。設定から流れを計算し、画面と同じ大きさの絵にして出す
 #include <d3d11.h>
 
+#include <algorithm>
 #include <exception>
 #include <string>
 
@@ -15,14 +16,42 @@ namespace f2d {
 
 namespace {
 
+LookParams::Color color_of(const PIXEL_RGBA& c) { return { c.r / 255.0f, c.g / 255.0f, c.b / 255.0f }; }
+
+Coloring coloring_of(int choice) {
+	switch (choice) {
+	case ui::kPaintDensity: return Coloring::Amount;
+	case ui::kPaintHeat: return Coloring::Heat;
+	case ui::kPaintSpeed: return Coloring::Speed;
+	default: return Coloring::Source;
+	}
+}
+
 LookParams read_look() {
 	const auto& ui = ui::fluid();
 	LookParams p;
-	for (size_t k = 0; k < p.colors.size(); k++) {
-		const PIXEL_RGBA c = ui.source[k].color->value.get_color();
-		p.colors[k] = { c.r / 255.0f, c.g / 255.0f, c.b / 255.0f };
-	}
+	for (size_t k = 0; k < p.colors.size(); k++) p.colors[k] = color_of(ui.source[k].color->value.get_color());
 	p.density = ui.density->value / 100.0;
+	p.coloring = coloring_of(ui.paint->value);
+	p.stops = 0;
+	for (int i = 0; i < std::min(ui.gradient->num, kMaxStops); i++) {
+		const auto& v = ui.gradient->value[i];
+		if (!v.is_undefined) p.gradient[static_cast<size_t>(p.stops++)] = { color_of(v.color), v.get_position() / 100.0f };
+	}
+	std::stable_sort(p.gradient.begin(), p.gradient.begin() + p.stops, [](const auto& a, const auto& b) { return a.at < b.at; });
+	if (!p.stops) p.coloring = Coloring::Source;
+	p.gradient_width = ui.gradient_width->value / 100.0;
+	p.contrast = ui.contrast->value / 100.0;
+	p.softness = ui.softness->value / 100.0;
+	p.shadow = ui.shadow->value / 100.0;
+	p.shadow_color = color_of(ui.shadow_color->value.get_color());
+	p.light_direction = ui.light_direction->value;
+	p.light_color = color_of(ui.light_color->value.get_color());
+	p.light_strength = ui.light_strength->value / 100.0;
+	p.relief = ui.relief->value / 100.0;
+	p.exposure = ui.exposure->value;
+	p.glow = ui.glow->value / 100.0;
+	p.glow_size = ui.glow_size->value;
 	return p;
 }
 

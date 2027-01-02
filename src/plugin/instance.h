@@ -1,5 +1,6 @@
 // 「流体」と「流体化」で同じ所：計算の途中を持ち、頼まれたフレームまで計算して、絵を出す
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -29,6 +30,13 @@ public:
 	struct Total {
 		double sum = 0.0, most = 0.0;
 		int count = 0;
+		void add(double ms) { *this += Total{ ms, ms, 1 }; }
+		Total& operator+=(const Total& o) {
+			sum += o.sum;
+			most = std::max(most, o.most);
+			count += o.count;
+			return *this;
+		}
 	};
 	using Totals = std::array<Total, 4>;
 	const Totals& totals() const { return totals_; }
@@ -56,6 +64,9 @@ struct Instance {
 	sim::Device::Texture copy;	// 「流体化」：掛けた絵の写し
 	int copied = 0;				// それを作ったときの、デバイスの世代
 	TimeLog times;
+	sim::GpuClock draw_clock;
+	int draw_generation = 0;	// それを作ったときの、デバイスの世代
+	TimeLog::Total draw_times;	// 計算した結果から絵を描く時間
 	bool failed = false, lacked = false;  // 同じことを毎フレームログに出さない
 	bool drawing = false;
 	int reported = 0;  // ログに出した、計算し直して違った所の数
@@ -83,6 +94,7 @@ struct Instance {
 		double most = 0.0;	// いちばん大きい違い
 		std::vector<std::wstring> origins;
 		TimeLog::Totals times;
+		TimeLog::Total draw_times;
 		size_t pictures = 0;  // 残した、過去の絵
 		double picture_bytes = 0.0;
 	};

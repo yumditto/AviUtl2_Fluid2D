@@ -106,6 +106,12 @@ inline ComPtr<ID3D11Texture2D> paint(Device& device, UINT width, UINT height, co
 void check_order(ID3D11Device* d3d, const Record& params);
 void check_order(Device& device, const Record& params, Pictures* pictures);
 
+// gpu_look_tests.cpp
+void test_look_light(ID3D11Device* d3d);
+void test_look_color(ID3D11Device* d3d);
+void test_look_glow(ID3D11Device* d3d);
+void test_look_extreme(ID3D11Device* d3d);
+
 // gpu_motion_tests.cpp
 void test_motion_wind(ID3D11Device* d3d);
 void test_motion_edge(ID3D11Device* d3d);

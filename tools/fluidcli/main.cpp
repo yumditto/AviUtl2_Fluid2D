@@ -10,6 +10,8 @@
 //   力の場も4つまで。f1.kind=swirl f1.x=100 f1.size=300 のように書く。kind は pull・push・swirl・wind。strength（1=100%）・direction・blur（1=100%）
 //   sheet.picture=名前 sheet.picture_size=幅x高さ を書くと「流体化」。sheet.melt・sheet.flow（1=100%）、sheet.x・sheet.y・sheet.scale・sheet.angle（絵の置き方）、
 //   sheet.restore・sheet.left（1=100%）、sheet.begin（絵が動き始めるフレーム）、sheet.shape=0（画面全体に絵があるとみなす）、sheet.goes_on=1（絵の外を、縁の色の続きにする）、sheet.emit=1（絵を出し続ける）、sheet.edge=48（流れ出る端を、その幅で透明にする）
+//   見た目：density・contrast・shadow・relief・light_strength・gradient_width・glow（1=100%）、softness（1=画面の100）、light_direction、shadow_color・light_color（16進の6桁）、exposure、glow_size、
+//   coloring=amount（heat・speed）と gradient=000000,ff8000,ffffff（色を「,」で並べる）
 //   絵は「view の名前_フレーム番号.png」。view を並べると、1回の計算で全部を書く
 #include <d3d11.h>
 
@@ -98,7 +100,10 @@ int main(int argc, char** argv) {
 	const std::map<std::string, View> views = { { "result", View::Result }, { "velocity", View::Velocity }, { "pressure", View::Pressure }, { "heat", View::Heat }, { "source", View::Source }, { "obstacle", View::Obstacle }, { "map", View::FlowMap } };
 	std::map<std::string, int*> ints = { { "width", &setup.width }, { "height", &setup.height }, { "rate", &setup.rate }, { "scale", &setup.scale },
 										 { "first", &first },		{ "last", &last },			 { "step", &step },		  { "substeps", &setup.substeps } };
-	std::map<std::string, double*> numbers = { { "cell", &setup.cell }, { "texel", &setup.texel }, { "preroll", &setup.preroll }, { "density", &look_params.density } };
+	std::map<std::string, double*> numbers = { { "cell", &setup.cell }, { "texel", &setup.texel }, { "preroll", &setup.preroll }, { "density", &look_params.density },
+										   { "contrast", &look_params.contrast }, { "softness", &look_params.softness }, { "shadow", &look_params.shadow }, { "relief", &look_params.relief },
+										   { "light_direction", &look_params.light_direction }, { "light_strength", &look_params.light_strength }, { "gradient_width", &look_params.gradient_width },
+										   { "exposure", &look_params.exposure }, { "glow", &look_params.glow }, { "glow_size", &look_params.glow_size } };
 	const std::map<std::string, double FrameParams::*> tracks = {
 		{ "flow_speed", &FrameParams::speed }, { "buoyancy", &FrameParams::buoyancy }, { "weight", &FrameParams::weight }, { "up", &FrameParams::up }, { "swirl", &FrameParams::swirl },
 		{ "cooling", &FrameParams::cooling }, { "fade", &FrameParams::fade }, { "damping", &FrameParams::damping }, { "wind", &FrameParams::wind }, { "wind_direction", &FrameParams::wind_direction },
@@ -131,6 +136,11 @@ int main(int argc, char** argv) {
 		const size_t comma = text.find(',');
 		const double a = std::atof(text.c_str());
 		return std::pair(a, comma == std::string::npos ? a : std::atof(text.c_str() + comma + 1));
+	};
+	// 16進の6桁の色
+	const auto color_of = [](const std::string& text) {
+		const long c = std::strtol(text.c_str(), nullptr, 16);
+		return LookParams::Color{ static_cast<float>(c >> 16 & 255) / 255.0f, static_cast<float>(c >> 8 & 255) / 255.0f, static_cast<float>(c & 255) / 255.0f };
 	};
 	if (argc < 2) return fail(L"使い方：fluidcli 出力先のフォルダー [名前=値 …]");
 	for (int i = 2; i < argc; i++) {
@@ -199,9 +209,17 @@ int main(int argc, char** argv) {
 			begin.sources[source].channel = value == "luma" ? Channel::Luma : value == "color" ? Channel::Color : Channel::Alpha;
 			setup.tint = setup.tint || value == "color";
 		}
-		else if (part == "color") {	 // 16進の6桁
-			const long c = std::strtol(value.c_str(), nullptr, 16);
-			look_params.colors[source] = { static_cast<float>(c >> 16 & 255) / 255.0f, static_cast<float>(c >> 8 & 255) / 255.0f, static_cast<float>(c & 255) / 255.0f };
+		else if (part == "color") look_params.colors[source] = color_of(value);
+		else if (name == "shadow_color") look_params.shadow_color = color_of(value);
+		else if (name == "light_color") look_params.light_color = color_of(value);
+		else if (name == "coloring" && (value == "source" || value == "amount" || value == "heat" || value == "speed"))
+			look_params.coloring = value == "amount" ? Coloring::Amount : value == "heat" ? Coloring::Heat : value == "speed" ? Coloring::Speed : Coloring::Source;
+		else if (name == "gradient") {	// 色を「,」で並べる。位置は等しい間隔
+			std::stringstream list(value);
+			std::vector<LookParams::Color> found;
+			for (std::string v; std::getline(list, v, ',') && found.size() < kMaxStops;) found.push_back(color_of(v));
+			look_params.stops = static_cast<int>(found.size());
+			for (size_t i = 0; i < found.size(); i++) look_params.gradient[i] = { found[i], static_cast<float>(i) / static_cast<float>(std::max<size_t>(found.size() - 1, 1)) };
 		}
 		else if (name == "border") {  // 左・上・右・下を、open、wall、loop の頭文字で。例：border=wowo
 			const auto of = [&](size_t i) { return i < value.size() && value[i] == 'w' ? Border::Wall : i < value.size() && value[i] == 'l' ? Border::Loop : Border::Open; };
