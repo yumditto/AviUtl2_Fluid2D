@@ -55,7 +55,7 @@ Stepping make_stepping(const SimSetup& p) {
 	s.substeps = paired(p, p.substeps > 0 ? p.substeps : enough_for(s.frame_time));
 	s.flow_time = s.frame_time;
 	s.dt = s.flow_time / s.substeps;
-	s.preroll = p.map ? -p.begin : static_cast<int>(std::lround(std::max(p.preroll, 0.0) / s.frame_time));
+	s.preroll = p.sheet() ? -p.begin : static_cast<int>(std::lround(std::max(p.preroll, 0.0) / s.frame_time));
 	return s;
 }
 

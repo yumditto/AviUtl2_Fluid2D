@@ -57,6 +57,8 @@ public:
 	void add_things(Dispatch& pass) const { add_things(pass, steps_.back()); }
 	// use で決めた値（発生源と障害物の位置など）から作る、短い値。同じ値なら同じになる
 	uint64_t values() const { return values_; }
+	// 絵を描く間だけ使う入れ物（「流体化」で、画素の角ごとの、元の位置）。同じ升目の流体どうしで分け合う。作れなければ nullptr
+	const Device::Texture* corners(Device& device, UINT width, UINT height, std::wstring& error);
 	// k 番目の発生源は、絵の色を使うか
 	bool has_color(size_t k) const { return used_ && used_->params.sources[k].kind == SourceKind::Layer && used_->params.sources[k].channel == Channel::Color; }
 
@@ -106,6 +108,7 @@ private:
 	Multigrid multigrid_;
 	Device::Texture velocity_[2], heat_[2], smoke_, tint_;	// 計算の途中
 	Device::Texture warp_, cover_;	// 「流体化」の、計算の途中の曲がり方と、升目ごとの絵の濃さ
+	Device::Texture corners_;
 	Device::Texture spread_;  // 障害物の中まで広げた流れ（障害物があるときだけ）
 	Device::Texture turned_[2];	 // 「高品質」で、圧力が変えた分を2倍にして引いた流速と、それを障害物の中まで広げた物
 	Device::Texture eddies_;  // 力を足すときは、升目の角ごとの、回る速さと乱流の模様。流すときは、なめらかにした流速

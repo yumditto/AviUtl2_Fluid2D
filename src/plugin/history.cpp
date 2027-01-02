@@ -4,6 +4,7 @@
 #include <cmath>
 #include <vector>
 
+#include "core/sheet.h"
 #include "core/stepping.h"
 #include "log.h"
 
@@ -232,7 +233,6 @@ SimSetup read_setup(const ui::EffectItems& items, const SCENE_INFO& scene, const
 	if (items.fluidize) {
 		double start = 0.0;
 		if (!reader.value(items.fluidize->start, 0, start)) start = items.fluidize->start->value;
-		s.map = true;
 		s.preroll = 0.0;
 		s.begin = std::max(static_cast<int>(std::lround(start / make_stepping(s).frame_time)), 0);
 	}
@@ -244,10 +244,11 @@ Channel channel_of(int choice) { return choice == ui::kChannelLuma ? Channel::Lu
 
 } // namespace
 
-std::vector<Layers::Use> History::used_layers(const FILTER_PROC_VIDEO& video) const {
+std::vector<Layers::Use> History::used_layers(const FILTER_PROC_VIDEO& video, const Cloth& cloth) const {
 	const auto& ui = items_.common;
 	const Reader reader(video);
 	std::vector<Layers::Use> uses;
+	if (items_.fluidize && cloth.emits()) uses.push_back({ 0, Layers::kOwn, Channel::Color });
 	for (int k = 0; items_.fluid && k < std::min(items_.fluid->source_count->value, kMaxSources); k++) {
 		const auto& items = items_.fluid->source[k];
 		const int layer = source_layer(items, *video.object);
@@ -267,11 +268,18 @@ std::vector<Layers::Use> History::used_layers(const FILTER_PROC_VIDEO& video) co
 std::shared_ptr<const Record> History::read(const FILTER_PROC_VIDEO& video, bool saving, const Layers& layers, const Cloth& cloth) {
 	const std::lock_guard lock(mutex_);
 	const Reader reader(video);
-	const std::vector<Layers::Use> uses = used_layers(video);
+	const std::vector<Layers::Use> uses = used_layers(video, cloth);
 	SimSetup setup = read_setup(items_, *video.scene, reader, saving);
+	if (items_.fluidize) {
+		setup.width = cloth.area().width;
+		setup.height = cloth.area().height;
+		setup.map = !cloth.emits();
+		setup.dye = cloth.emits();
+	}
 	setup.tint = std::any_of(uses.begin(), uses.end(), [](const Layers::Use& u) { return u.channel == Channel::Color; });
 	FrameParams base;
 	const std::vector<Track> tracks = used_tracks(items_, base, *video.object);
+	if (setup.dye) base.sources[0] = sheet_source({});  // 置き方は、Layers::fill が入れる
 	setup.solid = std::any_of(base.obstacles.begin(), base.obstacles.end(), [](const ObstacleParams& o) { return o.kind != ObstacleKind::None; });
 	std::string text = reader.sections() + (base.turb_inside ? "|in" : "|all");
 	if (items_.fluidize) text += "|" + std::to_string(items_.fluidize->kind->value);

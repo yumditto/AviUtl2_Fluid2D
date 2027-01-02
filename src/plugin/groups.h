@@ -28,8 +28,8 @@ private:
 		EFFECT_HANDLE effect = nullptr;	 // 今回の描画の間だけ使える
 		std::string text;  // 設定の全部
 	};
-	bool read_group(const EDIT_SECTION& edit, OBJECT_HANDLE object, Group& out);
-	void scan(const EDIT_SECTION& edit, int layer);
+	bool read_group(const FILTER_PROC_VIDEO& video, OBJECT_HANDLE object, Group& out);
+	void scan(const FILTER_PROC_VIDEO& video, int layer);
 	std::vector<const Group*> above(int layer, bool joins, int frame) const;
 	Placement read_pose(const EDIT_SECTION& edit, const Group& group, int frame) const;
 	static void warn(bool& told, const std::wstring& text);

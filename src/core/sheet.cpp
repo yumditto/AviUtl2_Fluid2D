@@ -1,5 +1,6 @@
 #include "core/sheet.h"
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 
@@ -37,6 +38,26 @@ Affine placed(const Pose& p, double width, double height) {
 	const auto size = [](double v) { return std::abs(v) < kSmallest ? std::copysign(kSmallest, v) : v; };
 	const double c = std::cos(p.angle * kRadian), s = std::sin(p.angle * kRadian), sx = size(p.scale_x), sy = size(p.scale_y);
 	return { c * sx, -s * sy, width * 0.5 + p.x, s * sx, c * sy, height * 0.5 + p.y };
+}
+
+SourceParams sheet_source(const Pose& pose) {
+	constexpr float kInherit = 0.5f;  // 絵の動きを、流れに伝える割合
+	SourceParams s;
+	s.kind = SourceKind::Layer;
+	s.channel = Channel::Color;
+	s.blur = s.heat = s.speed = s.noise = 0.0f;
+	s.inherit = kInherit;
+	s.x = pose.x;
+	s.y = pose.y;
+	s.width = pose.scale_x;
+	s.height = pose.scale_y;
+	s.angle = pose.angle;
+	return s;
+}
+
+int area_around(int size, int margin) {
+	constexpr int kUnit = 64, kMost = 16320;  // GPUの画像は16384まで
+	return std::min((size + 2 * margin + kUnit - 1) / kUnit * kUnit, kMost);
 }
 
 Sheet make_sheet(const SimSetup& setup, const FrameParams& p, int frame, int step, const std::array<float, 2>& half) {

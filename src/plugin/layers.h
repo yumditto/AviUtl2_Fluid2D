@@ -14,10 +14,23 @@
 
 namespace f2d {
 
+// 「流体化」を掛けた絵そのもの。「絵を出し続ける」で、レイヤーの絵と同じように、過去の絵を用意する
+struct OwnPicture {
+	ID3D11Texture2D* image = nullptr;  // 今のフレームの絵
+	int64_t id = 0;					   // どの物か
+	OBJECT_HANDLE handle = nullptr;	   // その設定。今回の描画の間だけ使える
+	std::string content;			   // 絵の中身に効く設定
+	Alias alias;					   // 「流体化」より前の効果だけ
+	PastPlan plan;
+	std::vector<Pose> poses;  // 全部のフレームの、絵の置き方
+	bool quiet = false;		  // ログに出さないか
+};
+
 // 本体の関数を呼ぶので、書いてある物のほかは、gpu().mutex を持たないで呼ぶ
 class Layers {
 public:
 	// 発生源か障害物の、相手のレイヤー（どちらも0からの番号）と、使う値
+	static constexpr int kOwn = -1;	 // レイヤーの番号の代わりに、「流体化」を掛けた絵そのもの
 	struct Use {
 		int index = 0, layer = 0;
 		Channel channel = Channel::Alpha;
@@ -27,8 +40,8 @@ public:
 		bool operator==(const Use&) const = default;
 	};
 
-	// 描くたびに、始めに呼ぶ。相手の設定・位置と、今のフレームの絵を読む
-	void read(FILTER_PROC_VIDEO& video, const std::vector<Use>& uses, bool saving);
+	// 描くたびに、始めに呼ぶ。相手の設定・位置と、今のフレームの絵を読む。own は、uses に kOwn があるときだけ見る
+	void read(FILTER_PROC_VIDEO& video, const std::vector<Use>& uses, bool saving, const OwnPicture& own = {});
 	// 前に呼んだときから、fill の結果が変わったら増える
 	long long revision() const { return revision_; }
 	// 発生源と障害物の、全部のフレームの位置と絵の番号を入れる。frames の数は、オブジェクトの長さ
@@ -44,9 +57,6 @@ public:
 	sim::Pictures pictures;
 
 private:
-	struct Pose {
-		float x = 0.0f, y = 0.0f, scale_x = 0.0f, scale_y = 0.0f, angle = 0.0f;	 // 絵の真ん中の位置（画面の真ん中から）、拡大率、角度
-	};
 	// レイヤーの上の1つの物。フレームは、「流体」の始まりを0とした番号
 	struct Body {
 		int64_t id = 0;
@@ -85,10 +95,14 @@ private:
 
 	void read_bodies(FILTER_PROC_VIDEO& video, int number, Layer& layer, bool all);
 	void read_settings(FILTER_PROC_VIDEO& video, int number, Body& body);
+	void read_own(const FILTER_PROC_VIDEO& video, Body& body, const OwnPicture& own);
+	void take_content(int number, Body& body, std::string content, Alias alias, PastPlan plan);
 	Pose read_pose(const FILTER_PROC_VIDEO& video, const Body& body, int frame);
 	void read_poses(const FILTER_PROC_VIDEO& video, Body& body, bool all);
 	uint64_t read_values(const FILTER_PROC_VIDEO& video, const Body& body, int frame) const;
-	void take_now(FILTER_PROC_VIDEO& video, int number, Layer& layer);
+	void read_all_values(const FILTER_PROC_VIDEO& video, Body& body);
+	ID3D11Texture2D* read_picture(FILTER_PROC_VIDEO& video, int number, Layer& layer) const;
+	void take_now(FILTER_PROC_VIDEO& video, int number, Body& body, ID3D11Texture2D* real);
 	void verify(FILTER_PROC_VIDEO& video, int number, Body& body, ID3D11Texture2D* real, const Use& use);
 	bool next_shift(int number, Body& body);
 	bool make(FILTER_PROC_VIDEO& video, Body& body, int frame, const Use& use);
@@ -100,6 +114,7 @@ private:
 	ID3D11Texture2D* remake(FILTER_PROC_VIDEO& video, const Body& body, int frame);
 	bool upload_video(FILTER_PROC_VIDEO& video, const Body& body, const AliasEffect& effect, int frame);
 	void collect();
+	std::wstring name_of(int number) const;
 
 	std::vector<Use> uses_;
 	std::map<int, Layer> layers_;  // 0からのレイヤーの番号 → その上の物
@@ -107,6 +122,7 @@ private:
 	Now now_;
 	long long revision_ = 0;
 	bool saving_ = false, warned_pose_ = false;
+	bool quiet_ = false;  // OwnPicture の quiet
 	uint64_t own_ = 0;			// keep_own の番号
 	bool own_changes_ = false;	// それが、見比べて違っていたか
 };

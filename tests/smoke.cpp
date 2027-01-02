@@ -151,6 +151,8 @@ int g_lines = 0, g_focus = 0, g_written = -1;	 // 引かれた線の数、選ん
 // 項目に付けた移動。区間の始まりのシーンのフレーム → 値。間はまっすぐ移る
 std::map<std::wstring, std::map<int, double>> g_moves;
 int g_track_reads = 0;	// 過去の値を読まれた数
+int g_alias_reads = 0;	// 設定の文字列を読まれた数
+bool g_same_scene = false;	// 前に描いた物と、同じ1回の描画の中か
 
 template <typename T>
 T* item(int table, const wchar_t* name) {
@@ -282,6 +284,7 @@ void setup_layers() {
 	};
 	e.get_object_alias = [](OBJECT_HANDLE object) -> LPCSTR {
 		static std::string text;
+		g_alias_reads++;
 		text = fake_alias(*fake(object));
 		return text.c_str();
 	};
@@ -444,7 +447,7 @@ std::vector<float> draw(int table, int scene_frame, void* userdata) {
 	g_scene.height = kHeight;
 	g_scene.rate = kFps;
 	g_scene.scale = 1;
-	g_scene.rendering_id++;
+	if (!g_same_scene) g_scene.rendering_id++;
 	g_object.effect_id = 11 + table;
 	g_object.frame_s = kStart;
 	g_object.frame_e = kEnd;
@@ -1235,7 +1238,7 @@ void test_past(void* fluid) {
 	check(logged({ "事前計算が終わった", "120 フレーム" }) && g_redraws > before, "終わったら描き直す");
 	check(finish(kFrame, fluid) == played, "事前計算のあとは、どこから見ても正しい絵");
 	g_clear_cache(&g_edit);
-	check(logged({ "別のレイヤーの絵", "残した" }) && finish(kFrame, fluid) == played, "キャッシュを消しても、記録した絵は残る");
+	check(logged({ "過去の絵", "残した" }) && finish(kFrame, fluid) == played, "キャッシュを消しても、記録した絵は残る");
 
 	// 記録した絵と違う物が描かれたら、前の絵は使わない
 	g_brightness = 128;
@@ -1377,11 +1380,11 @@ void test_play(void* fluid) {
 constexpr int kOwnWidth = 80, kOwnHeight = 50;
 
 // 「流体化」を掛ける絵。画素ごとに色が違う
-std::vector<uint16_t> own_pixels() {
+std::vector<uint16_t> own_pixels(int width = kOwnWidth, int height = kOwnHeight) {
 	std::vector<uint16_t> pixels;
-	for (int y = 0; y < kOwnHeight; y++)
-		for (int x = 0; x < kOwnWidth; x++) {
-			const float a = x < 4 || x >= kOwnWidth - 4 ? 0.5f : 1.0f;
+	for (int y = 0; y < height; y++)
+		for (int x = 0; x < width; x++) {
+			const float a = x < 4 || x >= width - 4 ? 0.5f : 1.0f;
 			for (const float v : { a * static_cast<float>(x) / kOwnWidth, a * static_cast<float>(y) / kOwnHeight, a * ((x / 8 + y / 8) % 2 ? 0.9f : 0.1f), a }) pixels.push_back(f2d::float_to_half(v));
 		}
 	return pixels;
@@ -1396,12 +1399,61 @@ OBJECT_IMAGE_PARAM placed(float x, float y, float scale = 1.0f, float angle = 0.
 	return p;
 }
 // scene_frame で「流体化」を掛けて、できた絵を返す
-std::vector<float> melt(int scene_frame) {
-	g_images[L"object"] = create_image(kOwnWidth, kOwnHeight, Color{});
-	const auto pixels = own_pixels();
-	g_context->UpdateSubresource(image(L"object"), 0, nullptr, pixels.data(), kOwnWidth * 8, 0);
+std::vector<float> melt(int scene_frame, int width = kOwnWidth, int height = kOwnHeight) {
+	g_images[L"object"] = create_image(width, height, Color{});
+	const auto pixels = own_pixels(width, height);
+	g_context->UpdateSubresource(image(L"object"), 0, nullptr, pixels.data(), static_cast<UINT>(width) * 8, 0);
 	g_param = {};
 	return draw(1, scene_frame, g_fluidize);
+}
+// 掛ける物の設定から決まる絵に掛ける
+std::vector<float> melt_real(int scene_frame) {
+	g_images[L"object"] = real_image(g_objects.front(), scene_frame);
+	g_param = {};
+	return draw(1, scene_frame, g_fluidize);
+}
+std::vector<float> own_values(int width = kOwnWidth, int height = kOwnHeight) {
+	std::vector<float> out;
+	for (const uint16_t p : own_pixels(width, height)) out.push_back(f2d::half_to_float(p));
+	return out;
+}
+// 出た絵の大きさ
+std::pair<int, int> shown_size() {
+	D3D11_TEXTURE2D_DESC d{};
+	image(L"object")->GetDesc(&d);
+	return { static_cast<int>(d.Width), static_cast<int>(d.Height) };
+}
+// shown（幅 width）の真ん中に、original（幅と高さは own）がそのままあり、外は透明か
+bool centered(const std::vector<float>& shown, int width, int height, const std::vector<float>& original, int own_width, int own_height, bool clear_outside = true) {
+	const int left = (width - own_width) / 2, top = (height - own_height) / 2;
+	for (int y = 0; y < height; y++)
+		for (int x = 0; x < width; x++) {
+			const bool inside = x >= left && y >= top && x < left + own_width && y < top + own_height;
+			if (!inside && !clear_outside) continue;
+			for (int c = 0; c < 4; c++) {
+				const float want = inside ? original[static_cast<size_t>(((y - top) * own_width + x - left) * 4 + c)] : 0.0f;
+				if (std::abs(shown[static_cast<size_t>((y * width + x) * 4 + c)] - want) > 0.002f) return false;
+			}
+		}
+	return true;
+}
+double total_ink(const std::vector<float>& a) {
+	double sum = 0.0;
+	for (size_t i = 3; i < a.size(); i += 4) sum += a[i];
+	return sum;
+}
+const FakeEffect kFluidize{ "流体化", EDIT_HANDLE::EFFECT_TYPE_FILTER, {}, {}, true };
+// 「流体化」の試しを始める。掛ける物は、input の上に「流体化」を付けた物
+void begin_fluidize(const FakeEffect& input) {
+	g_fluidize = g_tables[1]->func_create(12);
+	g_objects.clear();
+	g_objects.push_back({ 50, 0, kStart, kEnd, { input, kFluidize }, {} });
+	g_own_pose = [](int) { return placed(0.0f, 0.0f); };
+	item<FILTER_ITEM_TRACK>(1, L"品質::待つ時間")->value = 60.0;
+}
+void end_fluidize() {
+	g_tables[1]->func_destroy(12, std::exchange(g_fluidize, nullptr));
+	g_objects.clear();
 }
 // 画面の真ん中から (x, y) の画素の、c 番目の値
 float at_pixel(const std::vector<float>& a, int x, int y, size_t c) { return a[(static_cast<size_t>(kHeight / 2 + y) * kWidth + static_cast<size_t>(kWidth / 2 + x)) * 4 + c]; }
@@ -1414,17 +1466,8 @@ double ink(const std::vector<float>& a, int from, int to) {
 }
 
 void test_fluidize(void*) {
-	g_fluidize = g_tables[1]->func_create(12);
-	// 掛ける物は、図形の上に「流体化」を付けた物
-	g_objects.clear();
-	g_objects.push_back({ 50, 0, kStart, kEnd, { { "図形", EDIT_HANDLE::EFFECT_TYPE_INPUT, { { "サイズ", "50" } }, {} }, { "流体化", EDIT_HANDLE::EFFECT_TYPE_FILTER, {}, {} } }, {} });
-	g_own_pose = [](int) { return placed(0.0f, 0.0f); };
-	item<FILTER_ITEM_TRACK>(1, L"品質::待つ時間")->value = 60.0;
-	const std::vector<float> original = [] {
-		std::vector<float> out;
-		for (const uint16_t p : own_pixels()) out.push_back(f2d::half_to_float(p));
-		return out;
-	}();
+	begin_fluidize(kShape);
+	const std::vector<float> original = own_values();
 	auto* const restore = item<FILTER_ITEM_TRACK>(1, L"復元度");
 	auto* const strength = item<FILTER_ITEM_TRACK>(1, L"強さ");
 	auto* const swirl = item<FILTER_ITEM_TRACK>(1, L"渦");
@@ -1492,11 +1535,6 @@ void test_fluidize(void*) {
 	kind->value = 0;
 	strength->value = 100.0;
 
-	// 個別オブジェクトは、まだそのまま
-	g_object.num = 3;
-	check(melt(kStart + 20) == original, "個別オブジェクトは、元の絵のまま");
-	g_object.num = 1;
-
 	// フィルタオブジェクト：大きさを変えず、縁の外は、縁の色の続き
 	g_object.flag = OBJECT_INFO::FLAG_FILTER_OBJECT;
 	g_images[L"object"] = create_image(kWidth, kHeight, { { 0.2f, 0.4f, 0.6f, 1.0f } });
@@ -1545,8 +1583,184 @@ void test_fluidize(void*) {
 	item<FILTER_ITEM_BUTTON>(1, L"品質::事前計算")->callback2(&g_edit, nullptr, L"流体化", L"品質::事前計算");
 	check(logged({ "事前計算を始めた" }), "「流体化」も事前計算できる");
 	item<FILTER_ITEM_BUTTON>(1, L"品質::事前計算")->callback2(&g_edit, nullptr, L"流体化", L"品質::事前計算");
-	g_tables[1]->func_destroy(12, std::exchange(g_fluidize, nullptr));
-	g_objects.clear();
+	end_fluidize();
+}
+
+// 端から in 画素だけ内側の、1周の、いちばん濃い所
+float most_at_edge(const std::vector<float>& image, int width, int height, int in) {
+	float most = 0.0f;
+	for (int y = in; y < height - in; y++)
+		for (int x = in; x < width - in; x++)
+			if (x == in || y == in || x == width - 1 - in || y == height - 1 - in) most = std::max(most, image[static_cast<size_t>(y * width + x) * 4 + 3]);
+	return most;
+}
+
+// 範囲「絵のまわり」と、個別オブジェクト
+void test_around(void*) {
+	begin_fluidize(kShape);
+	auto* const range = item<FILTER_ITEM_SELECT>(1, L"範囲");
+	auto* const margin = item<FILTER_ITEM_TRACK>(1, L"余白");
+	auto* const strength = item<FILTER_ITEM_TRACK>(1, L"強さ");
+	auto* const swirl = item<FILTER_ITEM_TRACK>(1, L"渦");
+	auto* const turbulence = item<FILTER_ITEM_TRACK>(1, L"乱れ");
+	range->value = 1;
+	margin->value = 20.0;
+	const auto melted = melt(kStart + 30);
+	check(shown_size() == std::pair(128, 128) && total_ink(melted) > 1000.0, "絵と余白の大きさで出る");
+	strength->value = 600.0;
+	const auto poured = melt(kStart + 14);
+	check(most_at_edge(poured, 128, 128, 0) < 0.01f && most_at_edge(poured, 128, 128, 20) > 0.5f, "余白の外へ流れ出る所は、だんだん透明になる");
+	strength->value = 100.0;
+	check(melt(kStart) == own_values() && melt(kStart + 30) == melted, "始まりは元の絵のまま。戻っても同じ絵");
+	// オブジェクトを動かしても、絵と一緒に動くだけで、計算し直さない
+	clear_cache(1);
+	melt(kStart + 30);
+	g_own_pose = [](int frame) { return placed(static_cast<float>(frame), -20.0f, 2.0f, 90.0f); };
+	check(melt(kStart + 30) == melted && g_param.x == 0.0f && g_param.sx == 1.0f && g_param.rz == 0.0f, "動かしても同じ絵で、位置を打ち消さない");
+	g_own_pose = [](int) { return placed(0.0f, 0.0f); };
+	margin->value = 100.0;
+	check(melt(kStart + 30) != melted && shown_size() == std::pair(320, 256), "余白で大きさが変わる");
+	margin->value = 20.0;
+
+	// 大きさが奇数の絵でも、画素がずれない
+	strength->value = swirl->value = turbulence->value = 0.0;
+	const auto odd = melt(kStart + 5, 81, 49);
+	check(shown_size() == std::pair(127, 127) && centered(odd, 127, 127, own_values(81, 49), 81, 49), "奇数の大きさでも、真ん中に元の絵がある");
+	check(centered(melt(kStart + 5), 128, 128, own_values(), kOwnWidth, kOwnHeight), "力がなければ、元の絵のまま");
+	strength->value = 100.0;
+	turbulence->value = 30.0;
+
+	// 力の場のアンカーは、オブジェクトの真ん中から
+	item<FILTER_ITEM_SELECT>(1, L"力の場::数")->value = 1;
+	melt(kStart + 2);
+	check(!g_anchors.empty() && g_anchors.begin()->second.flag == 0, "アンカーは、オブジェクトと一緒に動く");
+	item<FILTER_ITEM_SELECT>(1, L"力の場::数")->value = 0;
+
+	// 障害物にしたレイヤーは、画面で見えるとおりに当たる
+	g_objects.push_back({ 60, 5, kStart, kEnd, { kShape, kOutput }, [](int) { return place(0.0f, 45.0f); } });
+	item<FILTER_ITEM_SELECT>(1, L"障害物::数")->value = 1;
+	item<FILTER_ITEM_SELECT>(1, L"障害物1::種類")->value = 0;
+	item<FILTER_ITEM_TRACK>(1, L"障害物1::レイヤー")->value = 6.0;
+	const auto blocked = melt(kStart + 20);
+	g_objects[1].pose = [](int) { return place(500.0f, 45.0f); };
+	const auto missed = melt(kStart + 20);
+	g_own_pose = [](int) { return placed(500.0f, 0.0f); };
+	const auto together = melt(kStart + 20);
+	check(blocked != missed && together == blocked, "障害物のレイヤーは、絵から見た位置に置く");
+	item<FILTER_ITEM_SELECT>(1, L"障害物::数")->value = 0;
+	g_objects.pop_back();
+
+	// 画面と平らでない物と、カメラ制御の対象は、「画面全体」でも絵のまわり
+	range->value = 0;
+	g_own_pose = [](int) { return placed(0.0f, 0.0f); };
+	melt(kStart + 3);
+	check(shown_size() == std::pair(kWidth, kHeight), "画面全体");
+	g_own_pose = [](int frame) {
+		auto p = placed(0.0f, 0.0f);
+		p.ry = static_cast<float>(frame - kStart);
+		return p;
+	};
+	melt(kStart + 3);
+	check(shown_size() == std::pair(128, 128) && g_param.ry == 0.0f && logged({ "X軸・Y軸の回転かZ", "絵のまわり" }), "Y軸で回る物は、絵のまわり");
+	g_own_pose = [](int) { return placed(0.0f, 0.0f); };
+	g_object.flag = OBJECT_INFO::FLAG_CAMERA_TARGET;
+	melt(kStart + 3);
+	check(shown_size() == std::pair(128, 128) && logged({ "カメラ制御", "絵のまわり" }), "カメラ制御の対象は、絵のまわり");
+	g_object.flag = 0;
+
+	// 個別オブジェクト：1つずつ別に、続きから計算する
+	clear_cache(1);
+	g_object.num = 3;
+	std::vector<float> last[3];
+	bool read_again = false;
+	for (int frame = kStart + 1; frame <= kStart + 20; frame++)
+		for (int i = 0; i < 3; i++) {
+			g_object.index = i;
+			g_same_scene = i != 0;	// 1回の描画の中で、続けて呼ばれる
+			const int reads = g_alias_reads;
+			last[i] = melt(frame);
+			read_again = read_again || (i != 0 && g_alias_reads != reads);
+		}
+	g_same_scene = false;
+	check(!read_again, "2つ目からは、重い設定の文字列を読み直さない");
+	check(shown_size() == std::pair(128, 128) && last[0] != last[1] && last[1] != last[2], "個別オブジェクトは、1つずつ違う形に溶ける");
+	check(logged({ "個別オブジェクト（3個）", "絵のまわり" }), "個別オブジェクトのログ");
+	check(melt(kStart + 20) == last[2], "もう一度描いても同じ絵");
+	const int computed = clear_cache(1);
+	check(computed >= 60 && logged({ "キャッシュを消した（流体化、", "個の合計" }), "消したときのログは、全部の合計を1行で出す");
+	g_object.index = 1;
+	check(melt(kStart + 20) == last[1], "消して計算し直しても同じ絵");
+	g_object.num = 1;
+	g_object.index = 0;
+	swirl->value = 20.0;
+	margin->value = 200.0;
+	end_fluidize();
+}
+
+// 「絵を出し続ける」
+void test_emit(void*) {
+	constexpr int kFrame = kStart + 30;
+	begin_fluidize(kShape);
+	auto* const emit = item<FILTER_ITEM_CHECK>(1, L"絵::絵を出し続ける");
+	auto* const restore = item<FILTER_ITEM_TRACK>(1, L"復元度");
+	auto* const strength = item<FILTER_ITEM_TRACK>(1, L"強さ");
+	auto* const range = item<FILTER_ITEM_SELECT>(1, L"範囲");
+	emit->value = true;
+	strength->value = 300.0;
+	const std::vector<float> original = own_values();
+	const auto flowed = melt(kFrame);
+	check(shown_size() == std::pair(kWidth, kHeight) && total_ink(flowed) > total_ink(original) * 1.1, "絵から、色が流れ出る");
+	check(at_pixel(flowed, 10, 5, 0) == original[static_cast<size_t>((kOwnHeight / 2 + 5) * kOwnWidth + kOwnWidth / 2 + 10) * 4], "絵のある所は、元の絵のまま");
+	check(melt(kStart) == original && melt(kFrame) == flowed, "始まりは元の絵のまま。戻っても同じ絵");
+	restore->value = 100.0;
+	check(melt(kFrame) == original, "復元度100%は、元の絵と全画素が同じ");
+	restore->value = 50.0;
+	const double half = total_ink(melt(kFrame));
+	check(half < total_ink(flowed) && half > total_ink(original), "復元度を上げると、流れた色だけが薄くなる");
+	restore->value = 0.0;
+	// 動かすと、尾を引く
+	g_own_pose = [](int frame) { return placed(static_cast<float>(frame - kFrame) * 4.0f, 0.0f); };
+	const auto tail = melt(kFrame);
+	check(ink(tail, -140, -60) > ink(flowed, -140, -60) + 200.0, "動かすと、通った所に色が残る");
+	g_own_pose = [](int) { return placed(0.0f, 0.0f); };
+	range->value = 1;
+	const auto around = melt(kFrame);
+	check(shown_size() == std::pair(512, 512) && total_ink(around) > total_ink(original) * 1.1, "絵のまわりでも動く");
+	range->value = 0;
+	// 画面全体の絵では使わない
+	g_object.flag = OBJECT_INFO::FLAG_FILTER_OBJECT;
+	g_images[L"object"] = create_image(kWidth, kHeight, { { 0.2f, 0.4f, 0.6f, 1.0f } });
+	g_param = {};
+	draw(1, kFrame, g_fluidize);
+	check(logged({ "「絵を出し続ける」", "使いません" }), "画面の全体に掛けたときは、ログに出す");
+	g_object.flag = 0;
+	check(clear_cache(1) > 0, "計算し直しても同じ結果");
+	end_fluidize();
+
+	// 動画：過去の絵を、設定から作り直す
+	begin_fluidize(kVideo);
+	g_video_offset = 0.01;	 // コマがちょうど替わる時刻の、小数の丸めに左右されないように
+	const auto jumped = melt_real(kFrame);
+	check(!has_band(jumped) && logged({ "「流体化」を掛けた絵", "設定から作り直す" }), "動画は、途中から見ても、過去の絵を作り直せる");
+	for (int frame = kStart + 1; frame < kFrame; frame++) melt_real(frame);
+	check(melt_real(kFrame) == jumped, "順に見ても同じ絵");
+	g_video_offset = 0.0;
+	end_fluidize();
+
+	// 作り直せるか分からない物は、描かれたときの絵を使う
+	begin_fluidize({ "謎の入力", EDIT_HANDLE::EFFECT_TYPE_INPUT, { { "サイズ", "40" } }, {}, true });
+	g_log_errors = 0;
+	check(has_band(melt_real(kFrame)) && logged({ "過去の絵が足りません" }) && g_log_errors == 1, "過去の絵が足りないときの帯");
+	g_log_errors = 0;
+	for (int frame = kStart + 1; frame < kFrame; frame++) melt_real(frame);
+	const auto played = melt_real(kFrame);
+	check(!has_band(played) && total_ink(played) > 40.0 * 40.0 * 1.1, "順に描けば足りる");
+	melt_real(kStart + 10);
+	check(melt_real(kFrame) == played, "戻っても同じ絵");
+	check(clear_cache(1) > 0 && melt_real(kFrame) == played, "キャッシュを消しても、記録した絵は残る");
+	emit->value = false;
+	strength->value = 100.0;
+	end_fluidize();
 }
 
 void test_times(void* fluid) {
@@ -1592,6 +1806,7 @@ bool run(const wchar_t* path, const std::wstring& name) {
 	if (!g_tables[0] || !g_tables[1]) return false;
 	check(std::wcscmp(g_tables[0]->name, L"流体") == 0 && std::wcscmp(g_tables[1]->name, L"流体化") == 0, "効果の名前");
 
+	g_object.num = 1;
 	void* fluid = g_tables[0]->func_create(11);
 	item<FILTER_ITEM_TRACK>(0, L"発生源1::Y")->value = 50.0;
 	item<FILTER_ITEM_TRACK>(0, L"品質::待つ時間")->value = 60.0;  // 遅い所でも、途中で止まらないように
@@ -1619,6 +1834,8 @@ bool run(const wchar_t* path, const std::wstring& name) {
 	test(L"past", test_past, EDIT_HANDLE::EDIT_STATE_EDIT);
 	test(L"times", test_times, EDIT_HANDLE::EDIT_STATE_EDIT);
 	test(L"fluidize", test_fluidize, EDIT_HANDLE::EDIT_STATE_SAVE);
+	test(L"around", test_around, EDIT_HANDLE::EDIT_STATE_SAVE);
+	test(L"emit", test_emit, EDIT_HANDLE::EDIT_STATE_SAVE);
 	check(found, "テストの名前");
 
 	auto* const button = item<FILTER_ITEM_BUTTON>(0, L"品質::キャッシュを消す");

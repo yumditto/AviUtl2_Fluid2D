@@ -31,8 +31,10 @@ struct SimSetup {
 	bool solid = false;				  // 障害物があるか（どれかのフレームにあれば true）
 	bool fine = false;				  // 「計算の質」が「高品質」か
 	bool map = false;				  // 「流体化」か（煙の代わりに、絵の曲がり方を持つ。core/sheet.h）
+	bool dye = false;				  // 「流体化」の「絵を出し続ける」か（絵の色を、煙のように流す）。map とは、どちらか一方だけ
 	int begin = 0;					  // 「流体化」で、絵が動き始めるフレーム。これより前は、元の絵のまま
 
+	bool sheet() const { return map || dye; }  // 「流体化」か
 	bool operator==(const SimSetup&) const = default;
 };
 

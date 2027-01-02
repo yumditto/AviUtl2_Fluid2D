@@ -701,6 +701,24 @@ void test_sheet() {
 	settle(melting, false);
 	settle(plain, false);
 	CHECK(melting.up == 30.0 && plain.up == FrameParams{}.up);
+	// しずくの模様にも使うシードは、乱れがなくても、溶かしていれば残す
+	for (FrameParams* const p : { &melting, &plain }) {
+		p->turbulence = 0.0;
+		p->turb_seed = 5.0;
+		settle(*p, false);
+	}
+	CHECK(melting.turb_seed == 5.0 && plain.turb_seed == 0.0);
+
+	// 「絵のまわり」の範囲は、絵と余白が入る64の倍数。出す絵は、元の絵と偶数・奇数をそろえる
+	CHECK(area_around(100, 0) == 128 && area_around(112, 200) == 512 && area_around(113, 200) == 576 && area_around(4000, 9000) == 16320);
+	CHECK(output_around(100, 512) == 512 && output_around(101, 512) == 511);
+
+	// 「絵を出し続ける」：始まる前は計算しない。発生源は、絵と同じ置き方
+	r.setup.map = false;
+	r.setup.dye = true;
+	CHECK(make_stepping(r.setup).preroll == -3);
+	const SourceParams source = sheet_source({ 30.0f, -5.0f, 2.0f, -3.0f, 90.0f });
+	CHECK(source.kind == SourceKind::Layer && source.channel == Channel::Color && source.heat == 0.0f && source.x == 30.0f && source.y == -5.0f && source.width == 2.0f && source.height == -3.0f && source.angle == 90.0f);
 }
 
 } // namespace

@@ -39,17 +39,16 @@ double left_at(const Record& record, int frame) {
 	return left;
 }
 
-// まだ作っていない設定を使っていたら、1回だけログに出す
-void tell_missing(const OBJECT_INFO& object) {
-	static bool told[3] = {};
+// 効かない設定を使っていたら、1回だけログに出す
+void tell_useless(const OBJECT_INFO& object) {
+	static bool told[2] = {};
 	const auto& ui = ui::fluidize();
 	const auto tell = [](bool& once, bool used, const wchar_t* text) {
 		if (used && !once) log::info(L"「流体化」の%ls", text);
 		once = once || used;
 	};
 	tell(told[0], ui.kind->value == ui::kBurn, L"「燃える」は、まだ動きません");
-	tell(told[1], ui.range->value == ui::kRangeImage || ui.emit->value, L"「絵のまわり」と「絵を出し続ける」は、まだ動きません");
-	tell(told[2], object.num > 1, L"個別オブジェクトへの対応は、まだありません。元の絵のまま出します");
+	tell(told[1], ui.emit->value && object.is_filter_object(), L"「絵を出し続ける」は、画面の全体に掛けたときは使いません（絵が画面をおおい続けて、流れた物が見えないため）");
 }
 
 // 掛けた絵を、そのまま通さないなら true を changed に入れる
@@ -72,7 +71,7 @@ bool paint(FILTER_PROC_VIDEO& video, Instance& inst, std::wstring& error) {
 		const sim::StateScope scope(device);
 		device.context()->CopyResource(copy.texture.Get(), image);
 	}
-	if (!inst.cloth.read(video, inst.layers, image)) {
+	if (!inst.cloth.read(video, ui, inst.layers, image)) {
 		error = L"オブジェクトの位置を読めない";
 		return false;
 	}
@@ -86,7 +85,7 @@ bool paint(FILTER_PROC_VIDEO& video, Instance& inst, std::wstring& error) {
 	// 動き始める前と、復元度が100%のときは、元の絵に触らない（必ず元の絵と同じになる）
 	if (plain && (whole || object.frame <= work.record->setup.begin)) return inst.show(work, nullptr, {}, error);
 
-	if (!object.is_filter_object()) video.set_image_data(nullptr, video.scene->width, video.scene->height);
+	if (!object.is_filter_object()) video.set_image_data(nullptr, inst.cloth.output().width, inst.cloth.output().height);
 	const bool shown = inst.show(work, video.get_image_texture2d(), [&](sim::Simulation& s, ID3D11Texture2D* target, std::wstring& why) {
 		auto& device = gpu().device;
 		if (showing == Showing::Other) return inst.look.draw(device, s.solver(), s.state(), view, {}, target, why);
@@ -96,8 +95,9 @@ bool paint(FILTER_PROC_VIDEO& video, Instance& inst, std::wstring& error) {
 		look.height = copy.height;
 		look.pose = inst.cloth.seen();
 		look.restore = showing == Showing::Result ? std::clamp(ui.restore->value / 100.0, 0.0, 1.0) : 0.0;
-		look.left = left_at(*work.record, object.frame);
+		look.left = inst.cloth.emits() ? 1.0 : left_at(*work.record, object.frame);	// 出し続けるときは、出した時から薄くしてある
 		look.goes_on = object.is_filter_object();
+		look.edge = inst.cloth.edge();
 		return inst.look.draw_sheet(device, s.solver(), s.state(), look, showing == Showing::FlowMap, target, why);
 	}, error);
 	inst.cloth.cancel(*video.param);
@@ -108,8 +108,7 @@ bool draw(FILTER_PROC_VIDEO* video) {
 	auto* const effect = static_cast<Effect*>(video->userdata);
 	const OBJECT_INFO& object = *video->object;
 	if (!effect || video->scene->width <= 0 || video->scene->height <= 0 || object.width <= 0 || object.height <= 0) return true;
-	tell_missing(object);
-	if (object.num > 1) return true;
+	tell_useless(object);
 	Instance& inst = effect->of(object);
 	if (inst.drawing) return true;	// この絵を使う別のレイヤーを、この計算の中で使っている
 	const DrawingMark mark(inst.drawing);
@@ -117,7 +116,7 @@ bool draw(FILTER_PROC_VIDEO* video) {
 	const bool ok = paint(*video, inst, error);
 	if (!ok && !inst.failed) log::error(L"「流体化」を描けない：%ls", error.c_str());
 	inst.failed = !ok;
-	anchors::place(*video, inst.items);
+	anchors::place(*video, inst.items, !inst.cloth.around());
 	return true;
 }
 

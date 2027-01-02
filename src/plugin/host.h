@@ -1,6 +1,7 @@
 // 本体から受け取ったハンドルと、GPUの入れ物（プロセスで1つ）
 #pragma once
 #include <mutex>
+#include <string>
 
 #include "sdk.h"
 #include "sim/device.h"
@@ -24,5 +25,8 @@ struct Gpu {
 	sim::Pool pool;
 };
 Gpu& gpu();
+
+// オブジェクトの設定の文字列（エイリアス）。読むのに数msかかる（docs/05 の10）ので、個別オブジェクトの2つ目からは、同じ描画の中で読んだ物を返す
+std::string object_text(const FILTER_PROC_VIDEO& video, OBJECT_HANDLE object);
 
 } // namespace f2d
