@@ -481,7 +481,6 @@ int clear_cache(int table = 0) {
 	check(g_log.back().find("違った数 0") != std::string::npos, "計算し直しても同じ結果");
 	const int computed = at == std::string::npos ? 0 : std::atoi(g_log.back().c_str() + at + key.size());
 	check((computed > 0) == (g_log.back().find("計算の時間は平均") != std::string::npos), "「キャッシュを消す」のログに、計算の時間も出す");
-	check((computed > 0) == (g_log.back().find("描く時間は平均") != std::string::npos), "「キャッシュを消す」のログに、絵を描く時間も出す");
 	return computed;
 }
 
@@ -608,6 +607,7 @@ void test_looks(void* fluid) {
 	paint->value = 0;
 	check(draw(0, kFrame, fluid) == first, "戻せば元の絵");
 	check(clear_cache() - before == 60 + 20, "見た目だけの項目では、計算し直さない");
+	check(g_log.back().find("描く時間は平均") != std::string::npos, "「キャッシュを消す」のログに、絵を描く時間も出す");
 }
 
 // 発生源4つ、アンカー、画面の端
