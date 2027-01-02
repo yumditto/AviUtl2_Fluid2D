@@ -11,6 +11,8 @@ constexpr int kGradientColors = 8;
 
 // 選択肢の値（保存されるので、公開後は変えない）
 enum Kind { kSmoke = 0, kFire = 1, kInk = 2, kPaint = 3 };
+// まだ作っていない物もある（presets.cpp）
+enum Preset { kPresetSmoke = 0, kPresetIncense, kPresetFire, kPresetBlast, kPresetInk, kPresetPaint, kPresetAurora, kPresetFog, kPresetMagic, kPresetLogo };
 enum View {
 	kViewResult = 0, kViewVelocity = 1, kViewPressure = 2, kViewHeat = 3, kViewObstacle = 4, kViewSource = 5, kViewCache = 6, kViewFlowMap = 7
 };
@@ -43,6 +45,7 @@ struct ItemInfo {
 	void* item;
 	LPCWSTR name;
 	Use use;
+	double initial;	 // 初期値。選択は選択肢の値、色は 0xRRGGBB。色リストとファイルでは使わない
 };
 
 struct ItemSet {

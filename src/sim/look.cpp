@@ -7,11 +7,16 @@
 #include <vector>
 
 #include "core/sheet.h"
+#include "shaders/bleed_cs.h"
 #include "shaders/glow_bright_cs.h"
 #include "shaders/glow_cs.h"
 #include "shaders/glow_last_cs.h"
 #include "shaders/home_cs.h"
+#include "shaders/ink_cs.h"
+#include "shaders/ink_solid_cs.h"
 #include "shaders/light_cs.h"
+#include "shaders/paint_cs.h"
+#include "shaders/paint_solid_cs.h"
 #include "shaders/sheet_cs.h"
 #include "shaders/sheet_dye_cs.h"
 #include "shaders/sheet_dye_solid_cs.h"
@@ -27,6 +32,13 @@ namespace {
 float f(double v) { return static_cast<float>(v); }
 constexpr double kRadian = std::numbers::pi / 180.0;
 constexpr DXGI_FORMAT kColor = DXGI_FORMAT_R16G16B16A16_FLOAT;
+constexpr size_t kLevels = 6;  // 縮めた煙の段の数
+
+// 標準偏差が blur（px）のぼかしになる、縮めた煙の段。マイナスは、もとの煙から混ぜていく割合。span は、いちばん細かい段の1画素の大きさ（px）
+float level_of(double blur, double span) {
+	const double wide = blur / (0.65 * span);  // 段 n は、標準偏差が画素の大きさの0.65倍のぼかしになる
+	return f(wide < 1.0 ? std::max(wide, 0.0) - 1.0 : std::min(std::log2(wide), static_cast<double>(kLevels) - 2.0));
+}
 
 } // namespace
 
@@ -61,12 +73,10 @@ bool Look::draw(Device& device, Solver& solver, const FluidState& state, View vi
 		generation_ = device.generation();
 	}
 	Shaders& shaders = shaders_[solver.grid().solid ? 1 : 0];
-	if (!shaders.view || !shaders.smoke) {
-		const bool made = solver.grid().solid
-							  ? device.create_compute(g_view_solid_cs, sizeof(g_view_solid_cs), shaders.view, error) && device.create_compute(g_smoke_solid_cs, sizeof(g_smoke_solid_cs), shaders.smoke, error)
-							  : device.create_compute(g_view_cs, sizeof(g_view_cs), shaders.view, error) && device.create_compute(g_smoke_cs, sizeof(g_smoke_cs), shaders.smoke, error);
-		if (!made) return false;
-	}
+	const auto make = [&](ComPtr<ID3D11ComputeShader>& shader, const auto& open, const auto& solid) {
+		return shader || (solver.grid().solid ? device.create_compute(solid, sizeof(solid), shader, error) : device.create_compute(open, sizeof(open), shader, error));
+	};
+	if (!make(shaders.view, g_view_cs, g_view_solid_cs) || !make(shaders.smoke, g_smoke_cs, g_smoke_solid_cs) || !make(shaders.ink, g_ink_cs, g_ink_solid_cs) || !make(shaders.paint, g_paint_cs, g_paint_solid_cs)) return false;
 	D3D11_TEXTURE2D_DESC d{};
 	target->GetDesc(&d);
 	Dispatch pass;
@@ -102,27 +112,37 @@ bool Look::draw(Device& device, Solver& solver, const FluidState& state, View vi
 	return true;
 }
 
+bool Look::open_drawn(Device& device, UINT width, UINT height, std::wstring& error) {
+	canvas_ = Canvas::share(device, width, height);
+	return canvas_->drawn.texture || device.create_texture(width, height, kColor, canvas_->drawn, error);
+}
+
+bool Look::shrink_smoke(Device& device, const FluidState& state, bool tint, std::wstring& error) {
+	const Device::Texture& smoke = state.smoke;
+	const auto shrink = [&](Chain& to, const Device::Texture& from) {
+		return to.prepare(device, std::max(smoke.width / 2, 1u), std::max(smoke.height / 2, 1u), smoke.format, kLevels, error) && shrinker_.fill(device, to, 0, error, from.srv.Get(), smoke.width, smoke.height);
+	};
+	return shrink(canvas_->smoke, smoke) && (!tint || shrink(canvas_->tint, state.tint));
+}
+
 bool Look::draw_smoke(Device& device, Solver& solver, const FluidState& state, const LookParams& params, UINT width, UINT height, Dispatch& pass, std::wstring& error) {
 	canvas_ = Canvas::share(device, width, height);
 	const Grid& grid = solver.grid();
 	const Device::Texture& smoke = state.smoke;
-	const UINT half_x = std::max(smoke.width / 2, 1u), half_y = std::max(smoke.height / 2, 1u);
 	const double span = 2.0 * std::max(grid.texel_x, grid.texel_y);	 // 縮めた絵の、いちばん細かい段の1画素の大きさ（px）
-	const bool lit = params.shadow > 0.0 || params.relief > 0.0, soft = params.softness > 0.5;
-	constexpr size_t kLevels = 6;
-	if (lit || soft) {
-		if (!canvas_->smoke.prepare(device, half_x, half_y, smoke.format, kLevels, error) || !shrinker_.fill(device, canvas_->smoke, 0, error, smoke.srv.Get(), smoke.width, smoke.height)) return false;
-	}
-	if (soft && state.tint.texture) {
-		if (!canvas_->tint.prepare(device, half_x, half_y, smoke.format, kLevels, error) || !shrinker_.fill(device, canvas_->tint, 0, error, state.tint.srv.Get(), smoke.width, smoke.height)) return false;
-	}
+	// 光と影は煙だけ、にじみと縁のたまりはインクと絵の具だけ
+	const bool wet = params.style != Style::Smoke, bleeds = wet && params.bleed > 0.0;
+	const double contrast = wet ? 1.0 : params.contrast, softness = wet ? 0.5 : params.softness, shadow = wet ? 0.0 : params.shadow, relief = wet ? 0.0 : params.relief;
+	const bool lit = shadow > 0.0 || relief > 0.0, soft = softness > 0.5 || bleeds, shrinks = lit || soft || (wet && params.pool > 0.0);
+	const bool soft_tint = soft && state.tint.texture;
+	if (shrinks && !shrink_smoke(device, state, soft_tint, error)) return false;
 	const float way[2] = { f(std::cos(params.light_direction * kRadian)), f(std::sin(params.light_direction * kRadian)) };
 	if (lit) {
 		constexpr double kCoarse = 4.0;	 // 光を求める細かさ（px）
 		const UINT w = static_cast<UINT>(std::max(std::lround(smoke.width * grid.texel_x / kCoarse), 1L)), h = static_cast<UINT>(std::max(std::lround(smoke.height * grid.texel_y / kCoarse), 1L));
 		Device::Texture& light = canvas_->light;
 		if ((light.width != w || light.height != h) && !device.create_texture(w, h, kColor, light, error)) return false;
-		const float c[8] = { way[0], way[1], f(params.density), f(params.contrast), f(2.0 * grid.texel_x), f(2.0 * grid.texel_y) };	 // light_cs.hlsl の Light と同じ並び
+		const float c[8] = { way[0], way[1], f(params.density), f(contrast), f(2.0 * grid.texel_x), f(2.0 * grid.texel_y) };	 // light_cs.hlsl の Light と同じ並び
 		ComPtr<ID3D11Buffer> constants;
 		if (!device.create_constants(c, sizeof(c), constants, error)) return false;
 		if (!light_ && !device.create_compute(g_light_cs, sizeof(g_light_cs), light_, error)) return false;
@@ -137,7 +157,7 @@ bool Look::draw_smoke(Device& device, Solver& solver, const FluidState& state, c
 		run(device, find);
 	}
 
-	struct {  // smoke_cs.hlsl の Smoke と同じ並び
+	struct {  // painting.hlsli の Smoke と同じ並び
 		float colors[kMaxSources][4];
 		float gradient[kMaxStops][4];
 		float shadow_color[3], gradient_width;
@@ -146,15 +166,16 @@ bool Look::draw_smoke(Device& device, Solver& solver, const FluidState& state, c
 		float light_way[2];
 		int32_t coloring, stops;
 		float contrast, softness, shadow, relief, exposure, soft_level;
+		float absorb, bleed, pool, pool_level;
 	} c{};
-	static_assert(sizeof(c) == 272);
+	static_assert(sizeof(c) == 288);
 	const auto put = [](float (&to)[4], const LookParams::Color& color, float w) { to[0] = color.r, to[1] = color.g, to[2] = color.b, to[3] = w; };
 	for (size_t k = 0; k < kMaxSources; k++)
-		if (!solver.has_color(k)) put(c.colors[k], params.colors[k], 0.0f);	 // 絵の色を使う発生源の色は、state.tint にある
+		solver.has_color(k) ? put(c.colors[k], { 0.0f, 0.0f, 0.0f }, 1.0f) : put(c.colors[k], params.colors[k], 0.0f);  // 絵の色を使う発生源の色は、state.tint にある
 	c.stops = std::clamp(params.stops, 1, kMaxStops);
 	for (size_t i = 0; i < static_cast<size_t>(c.stops); i++) put(c.gradient[i], params.gradient[i].color, params.gradient[i].at);
 	const LookParams::Color &dark = params.shadow_color, &bright = params.light_color;
-	const float strength = f(params.light_strength);
+	const float strength = wet ? 1.0f : f(params.light_strength);
 	c.shadow_color[0] = lit ? dark.r : bright.r * strength, c.shadow_color[1] = lit ? dark.g : bright.g * strength, c.shadow_color[2] = lit ? dark.b : bright.b * strength;
 	c.light_color[0] = bright.r * strength, c.light_color[1] = bright.g * strength, c.light_color[2] = bright.b * strength;
 	c.gradient_width = f(std::max(params.gradient_width, 1e-3));
@@ -163,30 +184,32 @@ bool Look::draw_smoke(Device& device, Solver& solver, const FluidState& state, c
 	c.screen[1] = height;
 	c.light_way[0] = way[0], c.light_way[1] = way[1];
 	c.coloring = static_cast<int32_t>(params.coloring);
-	c.contrast = f(params.contrast);
-	c.softness = f(params.softness);
-	c.shadow = f(params.shadow);
-	c.relief = f(params.relief);
+	c.contrast = f(contrast);
+	c.softness = f(softness);
+	c.shadow = f(shadow);
+	c.relief = f(relief);
 	c.exposure = f(params.exposure);
-	// 縮めた絵の段 n は、標準偏差が画素の大きさの0.65倍のぼかしになる
-	constexpr double kSoftest = 10.0;  // 縁の柔らかさ100の、標準偏差（px）
-	const double wide = (params.softness - 0.5) * 2.0 * kSoftest / (0.65 * span);
-	c.soft_level = f(wide < 1.0 ? std::max(wide, 0.0) - 1.0 : std::min(std::log2(wide), static_cast<double>(kLevels) - 2.0));
+	constexpr double kSoftest = 10.0, kBleeding = 5.0, kEdge = 6.0;  // 縁の柔らかさ100、にじみ100の、標準偏差（px）。色がたまる縁の幅
+	c.soft_level = level_of(wet ? params.bleed * kBleeding : (softness - 0.5) * 2.0 * kSoftest, span);
+	c.pool_level = level_of(kEdge, span);
+	c.absorb = f(params.absorb);
+	c.bleed = f(params.bleed);
+	c.pool = f(params.pool);
 	ComPtr<ID3D11Buffer> constants;
 	if (!device.create_constants(&c, sizeof(c), constants, error)) return false;
 
 	const bool glows = params.glow > 0.0;
 	ID3D11UnorderedAccessView* const last = pass.output;
 	if (glows) {
-		Device::Texture& drawn = canvas_->drawn;
-		if (!drawn.texture && !device.create_texture(width, height, kColor, drawn, error)) return false;
-		pass.output = drawn.uav.Get();
+		if (!open_drawn(device, width, height, error)) return false;
+		pass.output = canvas_->drawn.uav.Get();
 	}
-	pass.shader = shaders_[grid.solid ? 1 : 0].smoke.Get();
+	const Shaders& shaders = shaders_[grid.solid ? 1 : 0];
+	pass.shader = (params.style == Style::Ink ? shaders.ink : params.style == Style::Paint ? shaders.paint : shaders.smoke).Get();
 	pass.constants[2] = constants.Get();
 	pass.inputs = { smoke.srv.Get(), state.tint.srv.Get() };
 	solver.add_things(pass);
-	pass.pictures = { soft ? canvas_->smoke.srv.Get() : nullptr, soft && state.tint.texture ? canvas_->tint.srv.Get() : nullptr, lit ? canvas_->light.srv.Get() : nullptr,
+	pass.pictures = { shrinks ? canvas_->smoke.srv.Get() : nullptr, soft_tint ? canvas_->tint.srv.Get() : nullptr, lit ? canvas_->light.srv.Get() : nullptr,
 					  params.coloring == Coloring::Heat ? state.heat.srv.Get() : params.coloring == Coloring::Speed ? state.velocity.srv.Get() : nullptr };
 	run(device, pass);
 	if (!glows) return true;
@@ -279,6 +302,13 @@ bool Look::draw_sheet(Device& device, Solver& solver, const FluidState& state, c
 		run(device, find);
 	}
 
+	// 「絵を出し続ける」のにじみは、流れた色の全部に付ける。でなければ、絵を描いたあとで、元の位置から離れた所に付ける（bleed_cs.hlsl）
+	constexpr double kBleeding = 12.0;	// にじみ100%の標準偏差（px）
+	const bool bleeds = dye && look.bleed > 0.0, bleeds_after = !dye && !flow_map && look.bleed > 0.0 && look.restore < 1.0;
+	if (bleeds) {
+		canvas_ = Canvas::share(device, d.Width, d.Height);
+		if (!shrink_smoke(device, state, true, error)) return false;
+	}
 	Dispatch pass;
 	if (!open_target(device, target, pass, error)) return false;
 	const Affine back = placed(look.pose, d.Width, d.Height).inverse();
@@ -288,7 +318,7 @@ bool Look::draw_sheet(Device& device, Solver& solver, const FluidState& state, c
 		uint32_t screen[2], pixels[2];
 		float restore, left;
 		uint32_t kind, goes_on, levels;
-		float edge;
+		float edge, bleed, bleed_level, unused[2];
 	} c{ { { f(back.xx), f(back.xy), f(back.dx + look.width * 0.5), 0.0f }, { f(back.yx), f(back.yy), f(back.dy + look.height * 0.5), 0.0f } },
 		 { f(d.Width * 0.5 + look.pose.x), f(d.Height * 0.5 + look.pose.y) },
 		 { d.Width, d.Height },
@@ -298,8 +328,11 @@ bool Look::draw_sheet(Device& device, Solver& solver, const FluidState& state, c
 		 flow_map && !dye ? 1u : 0u,
 		 look.goes_on ? 1u : 0u,
 		 static_cast<uint32_t>(dye ? 1 : small_.levels.size()),
-		 f(look.edge) };
-	static_assert(sizeof(c) == 80);
+		 f(look.edge),
+		 f(look.bleed),
+		 level_of(look.bleed * kBleeding, 2.0 * std::max(solver.grid().texel_x, solver.grid().texel_y)),
+		 {} };
+	static_assert(sizeof(c) == 96);
 	ComPtr<ID3D11Buffer> constants;
 	if (!device.create_constants(&c, sizeof(c), constants, error)) return false;
 	pass.constants[2] = constants.Get();
@@ -307,7 +340,33 @@ bool Look::draw_sheet(Device& device, Solver& solver, const FluidState& state, c
 	if (dye) pass.inputs = { state.smoke.srv.Get(), state.tint.srv.Get(), look.picture };
 	else pass.inputs = { home->srv.Get(), nullptr, small_.srv.Get() };
 	solver.add_things(pass);
+	if (bleeds) pass.pictures = { canvas_->smoke.srv.Get(), canvas_->tint.srv.Get() };
+	ID3D11UnorderedAccessView* const last = pass.output;
+	if (bleeds_after) {
+		if (!open_drawn(device, d.Width, d.Height, error)) return false;
+		pass.output = canvas_->drawn.uav.Get();
+	}
 	run(device, pass);
+	if (bleeds_after) {
+		const Device::Texture& drawn = canvas_->drawn;
+		Chain& chain = canvas_->bright;
+		if (!chain.prepare(device, std::max(d.Width / 2, 1u), std::max(d.Height / 2, 1u), kColor, 10, error) || !shrinker_.fill(device, chain, 0, error, drawn.srv.Get(), d.Width, d.Height)) return false;
+		const struct {	// bleed_cs.hlsl の Bleed と同じ並び
+			uint32_t screen[2];
+			float bleed, keep;
+		} b{ { d.Width, d.Height }, f(look.bleed), f(1.0 - look.restore) };
+		if (!bleed_ && !device.create_compute(g_bleed_cs, sizeof(g_bleed_cs), bleed_, error)) return false;
+		if (!device.create_constants(&b, sizeof(b), constants, error)) return false;
+		Dispatch spread;
+		spread.shader = bleed_.Get();
+		spread.constants[2] = constants.Get();
+		spread.output = last;
+		spread.groups_x = pass.groups_x;
+		spread.groups_y = pass.groups_y;
+		solver.add_things(spread);
+		spread.inputs = { drawn.srv.Get(), home->srv.Get(), chain.srv.Get() };
+		run(device, spread);
+	}
 	finish(device, target);
 	return true;
 }

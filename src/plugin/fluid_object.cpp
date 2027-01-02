@@ -27,11 +27,15 @@ Coloring coloring_of(int choice) {
 	}
 }
 
+// 炎は、まだ煙として描く
+Style style_of(int kind) { return kind == ui::kInk ? Style::Ink : kind == ui::kPaint ? Style::Paint : Style::Smoke; }
+
 LookParams read_look() {
 	const auto& ui = ui::fluid();
 	LookParams p;
 	for (size_t k = 0; k < p.colors.size(); k++) p.colors[k] = color_of(ui.source[k].color->value.get_color());
 	p.density = ui.density->value / 100.0;
+	p.style = style_of(ui.kind->value);
 	p.coloring = coloring_of(ui.paint->value);
 	p.stops = 0;
 	for (int i = 0; i < std::min(ui.gradient->num, kMaxStops); i++) {
@@ -49,6 +53,9 @@ LookParams read_look() {
 	p.light_color = color_of(ui.light_color->value.get_color());
 	p.light_strength = ui.light_strength->value / 100.0;
 	p.relief = ui.relief->value / 100.0;
+	p.absorb = ui.absorb->value / 100.0;
+	p.bleed = ui.bleed->value / 100.0;
+	p.pool = ui.pool->value / 100.0;
 	p.exposure = ui.exposure->value;
 	p.glow = ui.glow->value / 100.0;
 	p.glow_size = ui.glow_size->value;

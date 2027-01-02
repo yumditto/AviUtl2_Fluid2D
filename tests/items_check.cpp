@@ -1,4 +1,5 @@
 // 設定項目の定義の検査。--dump を付けると、check_items_doc.py が読む表を出す
+#include <cmath>
 #include <cstdio>
 #include <cwchar>
 #include <map>
@@ -9,6 +10,7 @@
 #include "effects.h"
 #include "items.h"
 #include "precompute.h"
+#include "presets.h"
 
 // ここでは効果を動かさないので、ボタンから呼ぶ物だけ置く
 namespace f2d {
@@ -186,10 +188,42 @@ struct Checker {
 	}
 };
 
+// プリセットの値が、項目の範囲や選択肢の中か
+void check_presets() {
+	const auto& ui = f2d::ui::fluid();
+	size_t items = 0;
+	int ready = 0;
+	for (const auto* p = ui.preset->list; p->name; p++) {
+		const auto values = f2d::presets::values_of(p->value);
+		const std::string preset = utf8(p->name);
+		if (values.empty()) continue;  // まだ作っていない
+		ready++;
+		if (items != 0 && values.size() != items) fail("プリセットで書く項目の数が違う：" + preset);
+		items = values.size();
+		for (const auto& v : values) {
+			const std::string where = preset + "の「" + utf8(v.item->name) + "」";
+			if (p->value == ui.preset->value && v.value != v.item->initial) fail("初期値と違う：" + where);
+			if (v.item->item == ui.preset) fail("「プリセット」の項目は書かない：" + where);
+			if (v.item->type == f2d::ui::ItemInfo::kTrack) {
+				const auto* t = static_cast<const FILTER_ITEM_TRACK*>(v.item->item);
+				const double steps = v.value / t->step;
+				if (v.value < t->s || v.value > t->e || std::abs(steps - std::round(steps)) > 1e-6) fail("範囲か刻みに合わない：" + where);
+			} else if (v.item->type == f2d::ui::ItemInfo::kSelect) {
+				const auto* i = static_cast<const FILTER_ITEM_SELECT*>(v.item->item)->list;
+				while (i->name && i->value != static_cast<int>(v.value)) i++;
+				if (!i->name) fail("選択肢にない：" + where);
+			} else if (v.item->type != f2d::ui::ItemInfo::kCheck && v.item->type != f2d::ui::ItemInfo::kColor) fail("書けない種類の項目：" + where);
+		}
+	}
+	std::printf("プリセット：%d 個、書く項目 %d\n", ready, static_cast<int>(items));
+	if (ready < 4) fail("プリセットが足りない");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
 	const Checker fluid("流体", f2d::ui::fluid_set()), fluidize("流体化", f2d::ui::fluidize_set());
+	check_presets();
 	if (argc > 1 && std::string(argv[1]) == "--dump") {
 		fluid.dump();
 		fluidize.dump();

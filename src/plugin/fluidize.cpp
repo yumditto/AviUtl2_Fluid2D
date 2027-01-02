@@ -97,6 +97,7 @@ bool paint(FILTER_PROC_VIDEO& video, Instance& inst, std::wstring& error) {
 		look.restore = showing == Showing::Result ? std::clamp(ui.restore->value / 100.0, 0.0, 1.0) : 0.0;
 		look.left = inst.cloth.emits() ? 1.0 : left_at(*work.record, object.frame);	// 出し続けるときは、出した時から薄くしてある
 		look.goes_on = object.is_filter_object();
+		look.bleed = showing == Showing::Result ? ui.bleed->value / 100.0 : 0.0;
 		look.edge = inst.cloth.edge();
 		return inst.look.draw_sheet(device, s.solver(), s.state(), look, showing == Showing::FlowMap, target, why);
 	}, error);

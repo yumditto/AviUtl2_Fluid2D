@@ -1145,7 +1145,7 @@ int main(int argc, char** argv) {
 		void (*run)(ID3D11Device*);
 	} tests[] = { { "pressure", test_pressure }, { "plume", test_plume }, { "order", test_order },
 				  { "cache", test_cache },		 { "change", test_change },		{ "fingerprint", test_fingerprint }, { "wait", test_wait }, { "pool", test_pool }, { "shortage", test_shortage },
-				  { "extreme", test_extreme }, { "long", test_long },	 { "smoke", test_smoke }, { "look", test_look }, { "look_light", test_look_light }, { "look_color", test_look_color }, { "look_glow", test_look_glow }, { "look_extreme", test_look_extreme },   { "device", test_device },
+				  { "extreme", test_extreme }, { "long", test_long },	 { "smoke", test_smoke }, { "look", test_look }, { "look_light", test_look_light }, { "look_color", test_look_color }, { "look_glow", test_look_glow }, { "look_ink", test_look_ink }, { "look_extreme", test_look_extreme },   { "device", test_device },
 				  { "order_busy", test_order_busy }, { "extreme_closed", test_extreme_closed }, { "long_closed", test_long_closed },
 				  { "shapes", test_shapes }, { "emission", test_emission }, { "borders", test_borders }, { "drag", test_drag },
 				  { "layers", test_layers }, { "pictures", test_pictures },
@@ -1153,7 +1153,7 @@ int main(int argc, char** argv) {
 				  { "solid_layer", test_solid_layer }, { "solid_order", test_solid_order }, { "solid_extreme", test_solid_extreme },
 				  { "motion_wind", test_motion_wind }, { "motion_edge", test_motion_edge }, { "motion_fields", test_motion_fields }, { "motion_lift", test_motion_lift }, { "motion_decay", test_motion_decay }, { "motion_eddies", test_motion_eddies }, { "motion_speed", test_motion_speed },
 				  { "motion_order", test_motion_order }, { "motion_order_solid", test_motion_order_solid }, { "motion_extreme", test_motion_extreme }, { "motion_long", test_motion_long }, { "motion_tunnel", test_motion_tunnel },
-				  { "sheet_keep", test_sheet_keep }, { "sheet_melt", test_sheet_melt }, { "sheet_move", test_sheet_move }, { "sheet_order", test_sheet_order }, { "sheet_order_solid", test_sheet_order_solid },
+				  { "sheet_keep", test_sheet_keep }, { "sheet_bleed", test_sheet_bleed }, { "sheet_melt", test_sheet_melt }, { "sheet_move", test_sheet_move }, { "sheet_order", test_sheet_order }, { "sheet_order_solid", test_sheet_order_solid },
 				  { "sheet_extreme", test_sheet_extreme }, { "sheet_long", test_sheet_long }, { "sheet_long_full", test_sheet_long_full }, { "sheet_emit", test_sheet_emit }, { "sheet_emit_order", test_sheet_emit_order },
 				  { "fine", test_fine }, { "fine_order", test_fine_order }, { "fine_extreme", test_fine_extreme } };
 	for (const auto& t : tests)

@@ -49,4 +49,10 @@ float wave_noise(float3 p, float2 repeat, uint seed) {
 	return lerp(v.x, v.y, w.z);
 }
 
+// 紙の繊維に沿って広がる、縁のずれ（px）。大きいうねりと、細かいささくれ
+float2 fibre_at(float2 p) {
+	const float3 wide = float3(p / 22.0, 0.37), fine = float3(p / 5.0, 7.61);
+	return 22.0 * float2(wave_noise(wide, 0.0, 11u), wave_noise(wide, 0.0, 12u)) + 7.0 * float2(wave_noise(fine, 0.0, 13u), wave_noise(fine, 0.0, 14u));
+}
+
 #endif

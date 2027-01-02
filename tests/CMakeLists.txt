@@ -9,6 +9,7 @@ add_executable(f2d_items_check
 	${CMAKE_SOURCE_DIR}/src/plugin/buttons.cpp
 	${CMAKE_SOURCE_DIR}/src/plugin/items.cpp
 	${CMAKE_SOURCE_DIR}/src/plugin/log.cpp
+	${CMAKE_SOURCE_DIR}/src/plugin/presets.cpp
 )
 target_include_directories(f2d_items_check PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/src/plugin ${F2D_GENERATED})
 target_include_directories(f2d_items_check SYSTEM PRIVATE ${CMAKE_SOURCE_DIR}/third_party/aviutl2_sdk)
@@ -28,10 +29,10 @@ if(WIN32 AND NOT F2D_FAKE_SHADERS)
 	add_executable(f2d_gpu_tests gpu_tests.cpp gpu_look_tests.cpp gpu_motion_tests.cpp gpu_solid_tests.cpp gpu_sheet_tests.cpp)
 	target_link_libraries(f2d_gpu_tests PRIVATE f2dsim d3d11 dxgi)
 	# 長いので、名前ごとに分けて並べて動かす（ctest -j）
-	foreach(name pressure plume order order_busy cache change fingerprint wait pool shortage extreme extreme_closed long long_closed smoke look look_light look_color look_glow look_extreme device shapes emission borders drag layers pictures
+	foreach(name pressure plume order order_busy cache change fingerprint wait pool shortage extreme extreme_closed long long_closed smoke look look_light look_color look_glow look_ink look_extreme device shapes emission borders drag layers pictures
 			solid_pressure solid_flow solid_move solid_layer solid_order solid_extreme
 			motion_wind motion_edge motion_fields motion_lift motion_decay motion_eddies motion_speed motion_order motion_order_solid motion_extreme motion_long motion_tunnel fine fine_order fine_extreme
-			sheet_keep sheet_melt sheet_move sheet_order sheet_order_solid sheet_extreme sheet_long sheet_long_full sheet_emit sheet_emit_order)
+			sheet_keep sheet_bleed sheet_melt sheet_move sheet_order sheet_order_solid sheet_extreme sheet_long sheet_long_full sheet_emit sheet_emit_order)
 		add_test(NAME gpu_${name} COMMAND f2d_gpu_tests ${name})
 	endforeach()
 	set_tests_properties(gpu_wait gpu_drag PROPERTIES RUN_SERIAL TRUE)  # 時間を測る
@@ -46,7 +47,7 @@ if(WIN32 AND NOT F2D_FAKE_SHADERS)
 		if(MINGW)
 			target_link_options(f2d_smoke PRIVATE -municode)
 		endif()
-		foreach(name play looks sources moves motion forces wait layers remade copied groups obstacles past times fluidize around emit)
+		foreach(name play looks presets sources moves motion forces wait layers remade copied groups obstacles past times fluidize around emit)
 			add_test(NAME plugin_${name} COMMAND f2d_smoke $<TARGET_FILE:f2dplugin> ${name})
 		endforeach()
 		set_tests_properties(plugin_wait PROPERTIES RUN_SERIAL TRUE)  # 時間を測る

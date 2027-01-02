@@ -20,8 +20,8 @@ constexpr double kAngle = 36000.0;	// 角度の範囲（100回転）
 constexpr double kSeedMax = 99999.0;
 
 // 選択肢（FILTER_ITEM_SELECT は非constのポインタを取るので静的な配列にする）
-Item g_preset_list[] = { { L"煙", 0 },	   { L"線香の煙", 1 }, { L"炎", 2 }, { L"爆発", 3 }, { L"水中のインク", 4 },	{ L"絵の具", 5 },
-						 { L"オーロラ", 6 }, { L"霧", 7 },		 { L"魔法", 8 }, { L"ロゴの出現", 9 }, { nullptr, 0 } };
+Item g_preset_list[] = { { L"煙", kPresetSmoke },	   { L"線香の煙", kPresetIncense }, { L"炎", kPresetFire }, { L"爆発", kPresetBlast }, { L"水中のインク", kPresetInk }, { L"絵の具", kPresetPaint },
+						 { L"オーロラ", kPresetAurora }, { L"霧", kPresetFog },			{ L"魔法", kPresetMagic }, { L"ロゴの出現", kPresetLogo }, { nullptr, 0 } };
 Item g_kind_list[] = { { L"煙", kSmoke }, { L"炎", kFire }, { L"インク", kInk }, { L"絵の具", kPaint }, { nullptr, 0 } };
 Item g_source_count_list[] = { { L"1", 1 }, { L"2", 2 }, { L"3", 3 }, { L"4", 4 }, { nullptr, 0 } };
 Item g_view_list[] = { { L"結果", kViewResult },	   { L"流速", kViewVelocity }, { L"圧力", kViewPressure },			{ L"温度", kViewHeat },
@@ -54,6 +54,17 @@ Item g_fluidize_view_list[] = { { L"結果", kViewResult },		  { L"流速", kVie
 								{ L"障害物", kViewObstacle }, { L"キャッシュの状態", kViewCache }, { nullptr, 0 } };
 Item g_order_list[] = { { L"前から", kOrderForward },	 { L"後ろから", kOrderBackward }, { L"ランダム", kOrderRandom },
 						{ L"中央から", kOrderCenter }, { L"外側から", kOrderOutside },   { nullptr, 0 } };
+
+// 項目の初期値（ItemInfo::initial）
+double initial_of(const FILTER_ITEM_TRACK& i) { return i.value; }
+double initial_of(const FILTER_ITEM_SELECT& i) { return i.value; }
+double initial_of(const FILTER_ITEM_CHECK& i) { return i.value ? 1.0 : 0.0; }
+double initial_of(const FILTER_ITEM_COLOR& i) {
+	const PIXEL_RGBA c = i.value.get_color();
+	return c.r * 65536.0 + c.g * 256.0 + c.b;
+}
+template <typename T>
+double initial_of(const T&) { return 0.0; }
 
 // 項目を並べる。作った項目はプロセスの終わりまで残す（本体がポインタを持ち続けるため）
 class Builder {
@@ -103,7 +114,7 @@ public:
 	T* put(ItemInfo::Type type, Use use, LPCWSTR n, Args&&... args) {
 		LPCWSTR full = name(prefix_ + n);
 		T* p = add<T>(full, std::forward<Args>(args)...);
-		set_.infos.push_back({ type, p, full, use });
+		set_.infos.push_back({ type, p, full, use, initial_of(*p) });
 		if (!part_.empty()) part_.push_back(full);
 		return p;
 	}
@@ -256,7 +267,7 @@ struct Fluid {
 	Fluid() {
 		auto& it = items;
 		b.group(L"プリセット");
-		it.preset = b.select(Use::None, L"プリセット", 0, g_preset_list);
+		it.preset = b.select(Use::None, L"プリセット", kPresetSmoke, g_preset_list);
 		b.button(L"適用", &buttons::on_apply_preset);
 
 		b.group(L"基本", true);
