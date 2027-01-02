@@ -174,28 +174,35 @@ void check_order(ID3D11Device* d3d, const Record& params) {
 	std::wstring error;
 	CHECK(device.attach(d3d, error));
 	const StateScope scope(device);
+	check_order(device, params, nullptr);
+}
+void check_order(Device& device, const Record& params, Pictures* pictures) {
+	std::wstring error;
+	const auto advance = [&](Simulation& s, const Record& r, int frame) { return ok(s.advance(device, std::make_shared<Record>(r), frame, {}, error, Simulation::kNoLimit, pictures) && s.done(), error); };
 	constexpr int kFrames = 24;
+	const int all = kFrames + make_stepping(params.setup).preroll;	// 始まる前の分も
 	std::vector<Saved> forward;
 	Simulation a;
 	for (int f = 0; f <= kFrames; f++) {
-		CHECK(ok(a.advance(device, params, f, error), error));
+		CHECK(advance(a, params, f));
 		forward.push_back(save(device, a));
 	}
-	CHECK(a.computed() == kFrames + 6);
+	CHECK(a.computed() == all);
 	CHECK(forward[5] != forward[6]);
 	Simulation b;
 	bool same = true;
 	for (const int f : { 24, 23, 11, 10, 9, 0, 17, 17, 3, 24 }) {
-		CHECK(ok(b.advance(device, params, f, error), error));
+		CHECK(advance(b, params, f));
 		same = same && save(device, b) == forward[static_cast<size_t>(f)];
 	}
-	CHECK(same && b.computed() == kFrames + 6);	 // 残っている状態は、計算し直さない
+	CHECK(same && b.computed() == all);	 // 残っている状態は、計算し直さない
 	// 設定を変えて戻しても同じ
 	Record other = params;
 	other.frames[0].buoyancy = 3.0;
-	CHECK(ok(b.advance(device, other, 24, error), error));
+	if (other.setup.map) other.frames[1].sheet.melt += 0.5f;  // 「流体化」の最初のフレームは、絵がまだ動いていない
+	CHECK(advance(b, other, 24));
 	CHECK(save(device, b) != forward[24]);
-	CHECK(ok(b.advance(device, params, 24, error), error));
+	CHECK(advance(b, params, 24));
 	CHECK(save(device, b) == forward[24]);
 }
 
@@ -1144,6 +1151,8 @@ int main(int argc, char** argv) {
 				  { "solid_layer", test_solid_layer }, { "solid_order", test_solid_order }, { "solid_extreme", test_solid_extreme },
 				  { "motion_wind", test_motion_wind }, { "motion_edge", test_motion_edge }, { "motion_fields", test_motion_fields }, { "motion_lift", test_motion_lift }, { "motion_decay", test_motion_decay }, { "motion_eddies", test_motion_eddies }, { "motion_speed", test_motion_speed },
 				  { "motion_order", test_motion_order }, { "motion_order_solid", test_motion_order_solid }, { "motion_extreme", test_motion_extreme }, { "motion_long", test_motion_long }, { "motion_tunnel", test_motion_tunnel },
+				  { "sheet_keep", test_sheet_keep }, { "sheet_melt", test_sheet_melt }, { "sheet_move", test_sheet_move }, { "sheet_order", test_sheet_order }, { "sheet_order_solid", test_sheet_order_solid },
+				  { "sheet_extreme", test_sheet_extreme }, { "sheet_long", test_sheet_long }, { "sheet_long_full", test_sheet_long_full },
 				  { "fine", test_fine }, { "fine_order", test_fine_order }, { "fine_extreme", test_fine_extreme } };
 	for (const auto& t : tests)
 		if (argc < 2 || std::any_of(argv + 1, argv + argc, [&](const char* a) { return std::strcmp(a, t.name) == 0; })) t.run(device.Get());

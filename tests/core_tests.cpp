@@ -17,6 +17,7 @@
 #include "core/placement.h"
 #include "core/record.h"
 #include "core/share.h"
+#include "core/sheet.h"
 #include "core/stepping.h"
 
 namespace {
@@ -649,9 +650,63 @@ void test_share() {
 	CHECK(unknown.update(infinity) == infinity && unknown.update(infinity) == infinity && share_out(infinity, 3.0, old).limit == 3.0);
 }
 
+// 「流体化」の絵の置き方と、フレームどうしのつながり
+void test_sheet() {
+	using namespace f2d;
+	const auto close = [](double a, double b) { return std::abs(a - b) < 1e-6; };
+	// 絵の (10, 0) は、2倍にして90度回すと、真ん中から下へ20
+	const Affine a = placed({ 30.0f, -5.0f, 2.0f, 3.0f, 90.0f }, 1920, 1080);
+	CHECK(close(a.xx * 10.0 + a.dx, 990.0) && close(a.yx * 10.0 + a.dy, 555.0));
+	CHECK(close(a.xy * 10.0 + a.dx, 960.0) && close(a.yy * 10.0 + a.dy, 535.0));
+	const Affine one = a * a.inverse();
+	CHECK(close(one.xx, 1.0) && close(one.xy, 0.0) && close(one.dx, 0.0) && close(one.yx, 0.0) && close(one.yy, 1.0) && close(one.dy, 0.0));
+	const Affine flat = placed({ 0.0f, 0.0f, 0.0f, 1.0f, 0.0f }, 1920, 1080).inverse();	 // 拡大率0でも割れる
+	CHECK(std::isfinite(flat.xx) && std::isfinite(flat.dx));
+
+	Record r;
+	r.setup.map = true;
+	r.setup.rate = 30;
+	r.setup.begin = 3;
+	r.frames[0].sheet.melt = 1.0f;
+	r.frames.resize(6, r.frames[0]);
+	const float xs[6] = { 0, 10, 20, 500, 500, 510 };  // 3で飛び移る
+	for (size_t i = 0; i < 6; i++) r.frames[i].sheet.pose.x = xs[i];
+	r.link_motion();
+	CHECK(r.frames[0].sheet.from == r.frames[0].sheet.pose && !r.frames[0].sheet.leap);
+	CHECK(r.frames[2].sheet.from.x == 10.0f && !r.frames[2].sheet.leap);
+	CHECK(r.frames[3].sheet.from.x == 20.0f && r.frames[3].sheet.leap && !r.frames[4].sheet.leap);
+	CHECK(make_stepping(r.setup).preroll == -3);  // 始まりから3フレームは、計算しない
+
+	// 1フレームの中の動きを足すと、フレームの動きになる
+	const int steps = make_stepping(r.setup, r.frames[2]).substeps;
+	double sum = 0.0;
+	for (int i = 0; i < steps; i++) {
+		const Sheet s = make_sheet(r.setup, r.frames[2], 2, i, { 50.0f, 20.0f });
+		CHECK(s.flags == Sheet::kMoving && std::abs(s.carry[0][2] + s.carry_back[0][2]) < 1e-5f);
+		sum += s.carry[0][2];
+	}
+	CHECK(std::abs(sum - 10.0) < 1e-4);
+	// 飛び移るときは、最初の1回で全部移る
+	const Sheet first = make_sheet(r.setup, r.frames[3], 3, 0, { 50.0f, 20.0f }), second = make_sheet(r.setup, r.frames[3], 3, 1, { 50.0f, 20.0f });
+	CHECK(first.flags == (Sheet::kMoving | Sheet::kLeap) && std::abs(first.carry[0][2] - 480.0f) < 1e-3f && second.flags == 0);
+	// 溶けて落ちる向きは、「上の向き」の反対
+	CHECK(close(first.way_x, 0.0) && close(first.way_y, 1.0));
+	// 溶かしていなければ「上の向き」は結果に効かないので、そろえる。溶かしていれば残す
+	FrameParams melting;
+	melting.buoyancy = 0.0;
+	melting.up = 30.0;
+	melting.sheet.melt = 1.0f;
+	FrameParams plain = melting;
+	plain.sheet.melt = 0.0f;
+	settle(melting, false);
+	settle(plain, false);
+	CHECK(melting.up == 30.0 && plain.up == FrameParams{}.up);
+}
+
 } // namespace
 
 int main() {
+	test_sheet();
 	test_record();
 	test_share();
 	test_checkpoints();

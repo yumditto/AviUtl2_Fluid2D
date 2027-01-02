@@ -16,7 +16,10 @@ constexpr double kRadian = std::numbers::pi / 180.0;
 constexpr double kBuoyancy = 4000.0;
 constexpr double kSwirl = 60.0;		  // 渦100のときの、渦を強める力（px/秒）
 constexpr double kStir = 5000.0;	  // 乱れ100のときの加速（px/秒²）
+constexpr double kFlow = 600.0;	  // 「流体化」の、流れる強さ100%のときの加速（px/秒²）
+constexpr double kMapStir = 0.2;	  // 「流体化」での、乱れの効き方。絵は煙のように上がりも消えもしないので、同じ強さでは、すぐに散ってしまう
 constexpr double kViscosity = 5000.0;  // 粘り100のときの動粘性率（px²/秒）
+constexpr double kThick = 200.0;	   // 「流体化」で溶けた物の動粘性率（px²/秒）
 constexpr double kDiffusion = 2000.0;  // 広がり100のときの拡散係数（px²/秒）
 constexpr double kField = 500.0;	   // 力の場の強さ100%のときの、流れの速さ（px/秒）
 
@@ -54,7 +57,8 @@ Field make_field(const SimSetup& setup, const Grid& grid, const ForceParams& p) 
 std::array<float, 2> wind_of(const FrameParams& p) { return { f(p.wind * std::cos(p.wind_direction * kRadian)), f(p.wind * std::sin(p.wind_direction * kRadian)) }; }
 
 // 弱い所を細かく選べるように、2乗にする
-double viscosity_of(const FrameParams& p) { return kViscosity * p.viscosity * p.viscosity; }
+// 「流体化」の溶けた物は、はじめから少し粘る
+double viscosity_of(const FrameParams& p) { return kViscosity * p.viscosity * p.viscosity + (p.sheet.melt > 0.0f ? kThick : 0.0); }
 double diffusion_of(const FrameParams& p) { return kDiffusion * p.diffusion * p.diffusion; }
 
 Motion make_motion(const SimSetup& setup, const Grid& grid, const FrameParams& p, int frame, int step) {
@@ -70,7 +74,7 @@ Motion make_motion(const SimSetup& setup, const Grid& grid, const FrameParams& p
 		m.gust_y = f(p.gust_y);
 	}
 	m.swirl = f(p.swirl * kSwirl);
-	m.stir = f(p.turbulence * kStir);
+	m.stir = f(p.turbulence * kStir * (setup.map ? kMapStir : 1.0) + p.sheet.flow * kFlow);
 	const double size = std::max(p.turb_size, 1.0);
 	m.scale_x = m.scale_y = f(1.0 / size);
 	m.center_x = f(setup.width * 0.5);

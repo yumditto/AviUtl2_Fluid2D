@@ -8,6 +8,8 @@
 //   名前に %d があれば、フレームの番号に置きかえて、フレームごとに読む。box_width・box_height は拡大率（1=等倍）
 //   障害物も4つまで。w1.kind=circle w1.x=100 w1.size=150 のように書く。kind は circle・box・layer。size・box_width・box_height・angle・slip（1=100%）・invert=1
 //   力の場も4つまで。f1.kind=swirl f1.x=100 f1.size=300 のように書く。kind は pull・push・swirl・wind。strength（1=100%）・direction・blur（1=100%）
+//   sheet.picture=名前 sheet.picture_size=幅x高さ を書くと「流体化」。sheet.melt・sheet.flow（1=100%）、sheet.x・sheet.y・sheet.scale・sheet.angle（絵の置き方）、
+//   sheet.restore・sheet.left（1=100%）、sheet.begin（絵が動き始めるフレーム）、sheet.shape=0（画面全体に絵があるとみなす）、sheet.goes_on=1（絵の外を、縁の色の続きにする）
 //   絵は「view の名前_フレーム番号.png」。view を並べると、1回の計算で全部を書く
 #include <d3d11.h>
 
@@ -51,25 +53,29 @@ struct PictureFile {
 	bool moving() const { return name.find("%d") != std::string::npos; }
 	// index は、発生源なら0〜3、障害物なら4〜7
 	uint64_t id(size_t index, int frame) const { return (index + 1) * 1000000 + (moving() ? static_cast<uint64_t>(std::max(frame, 0)) : 0); }
-	// 本体と同じ、乗算済みアルファの16bit小数の画像にして、残す
-	bool load(Device& device, Pictures& pictures, size_t index, int frame, Channel channel, std::wstring& error) const {
+	// 本体と同じ、乗算済みアルファの16bit小数の画像にする
+	bool read(Device& device, int frame, Device::Texture& image, std::wstring& error) const {
 		std::string path = name;
 		if (moving()) path.replace(path.find("%d"), 2, std::to_string(std::max(frame, 0)));
 		const size_t count = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
 		std::vector<unsigned char> bytes(count);
 		std::FILE* const file = std::fopen(path.c_str(), "rb");
-		const bool read = file && count > 0 && std::fread(bytes.data(), 1, count, file) == count;
+		const bool whole = file && count > 0 && std::fread(bytes.data(), 1, count, file) == count;
 		if (file) std::fclose(file);
-		if (!read) {
+		if (!whole) {
 			error = L"レイヤーの絵を読めない";
 			return false;
 		}
 		std::vector<uint16_t> pixels(count);
 		for (size_t i = 0; i < count; i++) pixels[i] = float_to_half(static_cast<float>(bytes[i]) / 255.0f * (i % 4 == 3 ? 1.0f : static_cast<float>(bytes[i | 3]) / 255.0f));
-		Device::Texture image;
 		if (!device.create_texture(static_cast<UINT>(width), static_cast<UINT>(height), DXGI_FORMAT_R16G16B16A16_FLOAT, image, error)) return false;
 		device.context()->UpdateSubresource(image.texture.Get(), 0, nullptr, pixels.data(), static_cast<UINT>(width) * 8, 0);
-		return pictures.add(device, id(index, frame), image.texture.Get(), channel, 1.0, 0, error);
+		return true;
+	}
+	// 読んで、残す
+	bool load(Device& device, Pictures& pictures, size_t index, int frame, Channel channel, std::wstring& error) const {
+		Device::Texture image;
+		return read(device, frame, image, error) && pictures.add(device, id(index, frame), image.texture.Get(), channel, 1.0, 0, error);
 	}
 };
 
@@ -83,8 +89,12 @@ int main(int argc, char** argv) {
 	int first = 0, last = 119, step = 1;
 	std::vector<std::pair<std::string, View>> outputs;
 	bool hardware = false;
-	PictureFile files[kMaxSources + kMaxObstacles];
-	const std::map<std::string, View> views = { { "result", View::Result }, { "velocity", View::Velocity }, { "pressure", View::Pressure }, { "heat", View::Heat }, { "source", View::Source }, { "obstacle", View::Obstacle } };
+	PictureFile files[kMaxSources + kMaxObstacles + 1];	 // 最後の1つは「流体化」する絵
+	PictureFile& sheet = files[kMaxSources + kMaxObstacles];
+	bool sheet_shape = true;
+	SheetLook sheet_look;
+	std::pair<float, float> restore{};
+	const std::map<std::string, View> views = { { "result", View::Result }, { "velocity", View::Velocity }, { "pressure", View::Pressure }, { "heat", View::Heat }, { "source", View::Source }, { "obstacle", View::Obstacle }, { "map", View::FlowMap } };
 	std::map<std::string, int*> ints = { { "width", &setup.width }, { "height", &setup.height }, { "rate", &setup.rate }, { "scale", &setup.scale },
 										 { "first", &first },		{ "last", &last },			 { "step", &step },		  { "substeps", &setup.substeps } };
 	std::map<std::string, double*> numbers = { { "cell", &setup.cell }, { "texel", &setup.texel }, { "preroll", &setup.preroll }, { "density", &look_params.density } };
@@ -101,6 +111,8 @@ int main(int argc, char** argv) {
 		{ "direction", &S::direction }, { "radial", &S::radial }, { "inherit", &S::inherit }, { "start", &S::start }, { "end", &S::end },	{ "interval", &S::interval },
 		{ "length", &S::length }, { "noise", &S::noise },	{ "noise_size", &S::noise_size },
 	};
+	const std::map<std::string, float SheetParams::*> sheet_tracks = { { "melt", &SheetParams::melt }, { "flow", &SheetParams::flow } };
+	const std::map<std::string, float Pose::*> pose_tracks = { { "x", &Pose::x }, { "y", &Pose::y }, { "angle", &Pose::angle }, { "scale_x", &Pose::scale_x }, { "scale_y", &Pose::scale_y } };
 	using O = ObstacleParams;
 	const std::map<std::string, float O::*> obstacle_tracks = { { "x", &O::x }, { "y", &O::y }, { "size", &O::width }, { "box_width", &O::width }, { "box_height", &O::height }, { "angle", &O::angle }, { "slip", &O::slip } };
 	using G = ForceParams;
@@ -142,6 +154,21 @@ int main(int argc, char** argv) {
 			else if (key == "picture") file.name = value;
 			else if (key == "picture_size") std::sscanf(value.c_str(), "%dx%d", &file.width, &file.height);
 			else if (key == "channel" && (value == "alpha" || value == "luma")) o.channel = value == "luma" ? Channel::Luma : Channel::Alpha;
+			else return fail(L"分からない引数がある");
+		}
+		else if (name.rfind("sheet.", 0) == 0) {
+			const std::string key = name.substr(6);
+			setup.map = true;
+			if (sheet_tracks.count(key)) std::tie(begin.sheet.*sheet_tracks.at(key), end.sheet.*sheet_tracks.at(key)) = range(value);
+			else if (pose_tracks.count(key)) std::tie(begin.sheet.pose.*pose_tracks.at(key), end.sheet.pose.*pose_tracks.at(key)) = range(value);
+			else if (key == "scale") std::tie(begin.sheet.pose.scale_x, end.sheet.pose.scale_x) = std::tie(begin.sheet.pose.scale_y, end.sheet.pose.scale_y) = range(value);
+			else if (key == "picture") sheet.name = value;
+			else if (key == "picture_size") std::sscanf(value.c_str(), "%dx%d", &sheet.width, &sheet.height);
+			else if (key == "begin") setup.begin = std::atoi(value.c_str());
+			else if (key == "restore") restore = range(value);
+			else if (key == "left") sheet_look.left = std::atof(value.c_str());
+			else if (key == "goes_on") sheet_look.goes_on = value == "1";
+			else if (key == "shape") sheet_shape = value == "1";
 			else return fail(L"分からない引数がある");
 		}
 		// 「f2.x=100」は、2番目の力の場
@@ -194,6 +221,8 @@ int main(int argc, char** argv) {
 		FrameParams& p = record.frames[static_cast<size_t>(i)];
 		const double t = static_cast<double>(i) / last;
 		for (const auto& [name, value] : tracks) p.*value = std::lerp(begin.*value, end.*value, t);
+		for (const auto& [name, value] : sheet_tracks) p.sheet.*value = std::lerp(begin.sheet.*value, end.sheet.*value, static_cast<float>(t));
+		for (const auto& [name, value] : pose_tracks) p.sheet.pose.*value = std::lerp(begin.sheet.pose.*value, end.sheet.pose.*value, static_cast<float>(t));
 		for (size_t k = 0; k < kMaxSources; k++)
 			for (const auto& [name, value] : source_tracks) p.sources[k].*value = std::lerp(begin.sources[k].*value, end.sources[k].*value, static_cast<float>(t));
 		for (size_t k = 0; k < kMaxForces; k++)
@@ -215,6 +244,11 @@ int main(int argc, char** argv) {
 			o.body = 1;
 		}
 	}
+	if (setup.map)
+		for (FrameParams& p : record.frames) {
+			p.sources[0].kind = SourceKind::None;
+			if (sheet_shape) p.sheet.picture = sheet.id(0, 0);	// 形は、始まりの絵で決める
+		}
 	record.link_motion();
 	record.shorten();
 	const auto shared = std::make_shared<const Record>(record);
@@ -232,6 +266,7 @@ int main(int argc, char** argv) {
 	if (!device.create_texture(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, target, error)) return fail(error);
 
 	Pictures pictures;
+	if (setup.map && !sheet.load(device, pictures, 0, 0, Channel::Alpha, error)) return fail(error);
 	Simulation simulation;
 	Look look;
 	double sum = 0.0;
@@ -250,7 +285,16 @@ int main(int argc, char** argv) {
 		}
 		for (const double ms : simulation.take_times()) sum += ms, measured++;
 		for (const auto& [name, view] : outputs) {
-			if (!look.draw(device, simulation.solver(), simulation.state(), view, look_params, target.texture.Get(), error)) return fail(error);
+			if (setup.map && (view == View::Result || view == View::FlowMap)) {
+				Device::Texture image;
+				if (!sheet.read(device, frame, image, error)) return fail(error);
+				sheet_look.picture = image.srv.Get();
+				sheet_look.restore = last > 0 ? std::lerp(restore.first, restore.second, static_cast<float>(frame) / static_cast<float>(last)) : restore.first;
+				sheet_look.width = image.width;
+				sheet_look.height = image.height;
+				sheet_look.pose = shared->at(frame).sheet.pose;
+				if (!look.draw_sheet(device, simulation.solver(), simulation.state(), sheet_look, view == View::FlowMap, target.texture.Get(), error)) return fail(error);
+			} else if (!look.draw(device, simulation.solver(), simulation.state(), view, look_params, target.texture.Get(), error)) return fail(error);
 			Pixels pixels;
 			if (!read_texture(device, target.texture.Get(), pixels, error)) return fail(error);
 			for (size_t i = 0; i < pixels.values.size(); i += 4) {	 // PNG は乗算しないアルファ

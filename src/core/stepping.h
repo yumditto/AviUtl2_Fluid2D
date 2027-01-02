@@ -9,7 +9,7 @@ struct Stepping {
 	double dt = 0.0;		 // 1回に流れを進める時間（秒）
 	double frame_time = 0.0;  // 1フレームの時間（秒）
 	double flow_time = 0.0;	 // 1フレームに流れを進める時間（秒）。「速さ」が100%なら frame_time と同じ
-	int preroll = 0;		 // 始まる前に計算するフレームの数
+	int preroll = 0;		 // 始まる前に計算するフレームの数。「流体化」では、始まりから何フレームか待つなら、マイナス
 };
 Stepping make_stepping(const SimSetup& setup);
 // このフレームの刻み。自動のとき、「速さ」が速いフレームと、発生源や障害物が速く動くフレームを細かくする

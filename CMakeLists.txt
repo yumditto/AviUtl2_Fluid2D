@@ -43,6 +43,7 @@ add_library(f2dcore STATIC
 	src/core/past.cpp
 	src/core/record.cpp
 	src/core/share.cpp
+	src/core/sheet.cpp
 	src/core/stepping.cpp
 )
 target_include_directories(f2dcore PUBLIC src)
@@ -56,15 +57,18 @@ if(WIN32)
 		advect_tint_cs
 		advect_velocity_cs
 		advect_velocity_fine_cs
+		advect_warp_cs
 		blur_cs
 		correct_heat_cs
 		correct_velocity_cs
+		cover_cs
 		divergence_cs
 		eddy_cs
 		emit_cs
 		fingerprint_cs
 		force_cs
 		gentle_cs
+		home_cs
 		mg_coarse_cs
 		mg_prolong_cs
 		mg_restrict_cs
@@ -72,6 +76,7 @@ if(WIN32)
 		project_cs
 		resample_cs
 		shape_cs
+		sheet_cs
 		smoke_cs
 		solid_flow_cs
 		solid_open_cs
@@ -84,6 +89,7 @@ if(WIN32)
 		advect_tint
 		advect_velocity
 		advect_velocity_fine
+		advect_warp
 		blur
 		correct_heat
 		correct_velocity
@@ -148,6 +154,8 @@ if(WIN32)
 	f2d_add_shader(fingerprint_cs fingerprint_things_cs /D F2D_THINGS)
 	f2d_add_shader(blur_cs blur_flow_cs /D F2D_FLOW)
 	f2d_add_shader(gentle_cs gentle_across_cs /D F2D_ACROSS)
+	f2d_add_shader(force_cs force_map_cs /D F2D_MAP)
+	f2d_add_shader(force_cs force_map_solid_cs /D F2D_MAP /D F2D_SOLID)
 	f2d_add_shader(project_cs project_fine_cs /D F2D_FINE)
 	f2d_add_shader(project_cs project_fine_solid_cs /D F2D_FINE /D F2D_SOLID)
 	foreach(name ${F2D_SOLID_SHADERS})
@@ -184,11 +192,13 @@ if(F2D_BUILD_PLUGIN)
 	add_library(f2dplugin SHARED
 		src/plugin/anchors.cpp
 		src/plugin/buttons.cpp
+		src/plugin/cloth.cpp
 		src/plugin/fluid_object.cpp
 		src/plugin/fluidize.cpp
 		src/plugin/groups.cpp
 		src/plugin/history.cpp
 		src/plugin/host.cpp
+		src/plugin/instance.cpp
 		src/plugin/items.cpp
 		src/plugin/layers.cpp
 		src/plugin/log.cpp

@@ -79,7 +79,10 @@ struct Saved {
 	std::vector<float> velocity, heat, smoke;
 	bool operator==(const Saved&) const = default;
 };
-inline Saved save(Device& device, const Simulation& s) { return { read(device, s.state().velocity).values, read(device, s.state().heat).values, read(device, s.state().smoke).values }; }
+inline Saved save(Device& device, const Simulation& s) {
+	if (s.state().warp.texture) return { read(device, s.state().velocity).values, {}, read(device, s.state().warp).values };	 // 「流体化」
+	return { read(device, s.state().velocity).values, read(device, s.state().heat).values, read(device, s.state().smoke).values };
+}
 
 inline double rms(const std::vector<double>& v) {
 	double sum = 0.0;
@@ -100,6 +103,7 @@ inline ComPtr<ID3D11Texture2D> paint(Device& device, UINT width, UINT height, co
 
 // どの順番で計算しても同じになるか（gpu_tests.cpp）
 void check_order(ID3D11Device* d3d, const Record& params);
+void check_order(Device& device, const Record& params, Pictures* pictures);
 
 // gpu_motion_tests.cpp
 void test_motion_wind(ID3D11Device* d3d);
@@ -117,6 +121,16 @@ void test_motion_tunnel(ID3D11Device* d3d);
 void test_fine(ID3D11Device* d3d);
 void test_fine_order(ID3D11Device* d3d);
 void test_fine_extreme(ID3D11Device* d3d);
+
+// gpu_sheet_tests.cpp
+void test_sheet_keep(ID3D11Device* d3d);
+void test_sheet_melt(ID3D11Device* d3d);
+void test_sheet_move(ID3D11Device* d3d);
+void test_sheet_order(ID3D11Device* d3d);
+void test_sheet_order_solid(ID3D11Device* d3d);
+void test_sheet_extreme(ID3D11Device* d3d);
+void test_sheet_long(ID3D11Device* d3d);
+void test_sheet_long_full(ID3D11Device* d3d);
 
 // gpu_solid_tests.cpp
 void test_solid_pressure(ID3D11Device* d3d);

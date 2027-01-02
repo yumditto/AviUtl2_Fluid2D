@@ -19,6 +19,7 @@ constexpr int kFirst = std::numeric_limits<int>::min();	 // 始まる前も入�
 // このフレームで使う発生源か障害物の絵が、まだ用意できていないか
 bool missing(const SimSetup& setup, const FrameParams& p, int frame, const Pictures* pictures) {
 	if (!pictures) return false;
+	if (setup.map && p.sheet.picture && !pictures->has(p.sheet.picture)) return true;
 	return std::any_of(p.sources.begin(), p.sources.end(), [&](const SourceParams& s) { return s.kind == SourceKind::Layer && s.body && !pictures->has(s.picture) && emits(setup, s, frame); }) ||
 		   std::any_of(p.obstacles.begin(), p.obstacles.end(), [&](const ObstacleParams& o) { return o.kind == ObstacleKind::Layer && o.body && !pictures->has(o.picture); });
 }
@@ -98,7 +99,7 @@ void Simulation::examine(Device& device, Fingerprint::Difference& d, Pictures* p
 	if (!again.create(device, solver_->grid(), error) || !solver_->use(device, record_->setup, record_->at(d.frame), d.frame, pictures, error)) return;
 	solver_->step_frame(device, from->second, again);
 	int texels = 0;
-	for (const auto part : { &FluidState::smoke, &FluidState::tint, &FluidState::heat, &FluidState::velocity }) {
+	for (const auto part : { &FluidState::smoke, &FluidState::tint, &FluidState::warp, &FluidState::heat, &FluidState::velocity }) {
 		const Device::Texture &a = now->second.*part, &b = again.*part;
 		Pixels one, two;
 		if (!a.texture) continue;
@@ -127,7 +128,7 @@ bool Simulation::advance(Device& device, std::shared_ptr<const Record> record, i
 	const auto late = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count() >= seconds; };
 	if (!accept(device, std::move(record), error)) return false;
 	const size_t size = FluidState::bytes(solver_->grid());
-	const int target = std::max(frame, 0);
+	const int target = std::max(frame, std::max(-preroll_, 0));	 // 「流体化」では、絵が動き始めるフレームより前は計算しない
 	states_.set_limits(limits.interval, count_in(limits.vram, size), count_in(limits.memory, size), target);
 	lacks_.reset();
 	int at = 0;

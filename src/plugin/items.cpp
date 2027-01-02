@@ -491,4 +491,13 @@ const FluidizeItems& fluidize() { return fluidize_state().items; }
 const ItemSet& fluid_set() { return fluid_state().set; }
 const ItemSet& fluidize_set() { return fluidize_state().set; }
 
+const EffectItems& fluid_effect() {
+	static const EffectItems items{ L"流体", fluid(), fluid().view, &fluid(), nullptr };
+	return items;
+}
+const EffectItems& fluidize_effect() {
+	static const EffectItems items{ L"流体化", fluidize(), fluidize().view, nullptr, &fluidize() };
+	return items;
+}
+
 } // namespace f2d::ui

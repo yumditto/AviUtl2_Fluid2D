@@ -125,6 +125,7 @@ std::vector<float> values(ID3D11Texture2D* texture) {
 constexpr int kWidth = 320, kHeight = 180, kStart = 30, kEnd = 149, kFps = 60;
 
 FILTER_PLUGIN_TABLE* g_tables[2] = {};
+void* g_fluidize = nullptr;	 // 「流体化」のデータ（試している間だけ）
 EDIT_HANDLE g_handle{};
 EDIT_SECTION g_edit{};
 FILTER_PROC_VIDEO g_video{};
@@ -189,6 +190,7 @@ struct FakeObject {
 	bool joins = true;							  // グループ制御の対象になるか
 };
 std::vector<FakeObject> g_objects;
+std::function<OBJECT_IMAGE_PARAM(int)> g_own_pose;	// 「流体化」を掛けた物の、シーンのフレーム → 位置
 int g_executed = 0;		 // exec_effect で入力を作った数
 int g_brightness = 255;	 // 「謎の入力」の色。設定に出ない変化
 bool g_wrong_remake = false;  // exec_effect が、本物と違う絵を作る
@@ -208,6 +210,11 @@ FakeEffect* fake_effect(EFFECT_HANDLE effect) {
 		for (auto& e : o.effects)
 			if (&e == effect) return &e;
 	return nullptr;
+}
+// 「流体」と「流体化」の、どちらの設定か（g_tables の番号）
+int table_of(EFFECT_HANDLE effect) {
+	const FakeEffect* const f = fake_effect(effect);
+	return effect == &g_tables[1] || (f && f->name == "流体化") ? 1 : 0;
 }
 FakeObject* fake_at(int layer, int frame) {
 	for (auto& o : g_objects)
@@ -309,7 +316,7 @@ void setup_layers() {
 	static const auto at = frame_at;
 	v.get_image_object = [](int layer, double offset) -> OBJECT_HANDLE { return fake_at(layer, at(offset)); };
 	v.get_output_image_param = [](OBJECT_HANDLE object, double offset, OBJECT_IMAGE_PARAM* param, int) {
-		*param = fake(object)->pose(at(offset));
+		*param = (object ? fake(object)->pose : g_own_pose)(at(offset));
 		return true;
 	};
 	v.copy_image_resource = [](LPCWSTR to, LPCWSTR from) {
@@ -363,16 +370,16 @@ std::deque<Rendering> g_renderings;
 
 void setup_edit() {
 	auto& e = g_edit;
-	e.get_effect_item_value = [](EFFECT_HANDLE, LPCWSTR name) -> LPCSTR {
+	e.get_effect_item_value = [](EFFECT_HANDLE effect, LPCWSTR name) -> LPCSTR {
 		static std::string text;
 		const auto move = g_moves.find(name);
 		text = "";
-		if (move == g_moves.end()) return (text = std::to_string(item<FILTER_ITEM_TRACK>(0, name)->value)).c_str();
+		if (move == g_moves.end()) return (text = std::to_string(item<FILTER_ITEM_TRACK>(table_of(effect), name)->value)).c_str();
 		for (const auto& [frame, value] : move->second) text += std::to_string(value) + ",";
 		return (text += "直線移動,0").c_str();
 	};
 	e.get_effect_track_value = [](EFFECT_HANDLE effect, LPCWSTR name, double frame, double* value) {
-		if (const FakeEffect* const f = fake_effect(effect)) {
+		if (const FakeEffect* const f = fake_effect(effect); f && table_of(effect) == 0) {
 			const auto move = f->moves.find(narrow(name));
 			if (move != f->moves.end()) {
 				*value = moved(move->second, frame);
@@ -383,7 +390,7 @@ void setup_edit() {
 			return i != f->items.end();
 		}
 		const auto move = g_moves.find(name);
-		*value = move == g_moves.end() ? item<FILTER_ITEM_TRACK>(0, name)->value : moved(move->second, frame);
+		*value = move == g_moves.end() ? item<FILTER_ITEM_TRACK>(table_of(effect), name)->value : moved(move->second, frame);
 		g_track_reads++;
 		return true;
 	};
@@ -391,8 +398,8 @@ void setup_edit() {
 	e.get_object_section_num = [](OBJECT_HANDLE object) { return fake(object) ? 1 : g_moves.empty() ? 1 : static_cast<int>(g_moves.begin()->second.size()) - 1; };
 	e.get_object_section_frame = [](OBJECT_HANDLE object, int section) { return fake(object) ? fake(object)->start : g_moves.empty() ? kStart : std::next(g_moves.begin()->second.begin(), section)->first; };
 	e.get_focus_object_section = [] { return g_focus; };
-	e.find_effect = [](OBJECT_HANDLE, LPCWSTR name) -> EFFECT_HANDLE { return std::wcscmp(name, L"流体") == 0 ? &g_tables[0] : nullptr; };
-	e.get_effect_id = [](EFFECT_HANDLE) -> int64_t { return 11; };
+	e.find_effect = [](OBJECT_HANDLE, LPCWSTR name) -> EFFECT_HANDLE { return std::wcscmp(name, L"流体") == 0 ? &g_tables[0] : g_fluidize ? &g_tables[1] : nullptr; };
+	e.get_effect_id = [](EFFECT_HANDLE effect) -> int64_t { return 11 + table_of(effect); };
 	g_info.layer = 2;
 	g_info.frame = 77;
 	e.info = &g_info;
@@ -445,11 +452,15 @@ std::vector<float> draw(int table, int scene_frame, void* userdata) {
 	g_object.frame_total = kEnd - kStart + 1;
 	g_object.effect_handle = &g_tables[table];
 	g_object.handle = &g_object;
+	if (table == 1 && !g_objects.empty()) {	 // 「流体化」の付いた物
+		g_object.handle = &g_objects.front();
+		g_object.effect_handle = &g_objects.front().effects.back();
+	}
 	g_object.width = kWidth;
 	g_object.height = kHeight;
 	g_param.sx = g_param.sy = g_param.sz = g_param.alpha = 1.0f;
 	g_video.userdata = userdata;
-	for (const auto& [name, points] : g_moves) item<FILTER_ITEM_TRACK>(0, name.c_str())->value = moved(points, scene_frame);
+	for (const auto& [name, points] : g_moves) item<FILTER_ITEM_TRACK>(table, name.c_str())->value = moved(points, scene_frame);
 	g_anchors.clear();
 	g_lines = 0;
 	check(g_tables[table]->func_proc_video(&g_video), "描けた");
@@ -457,9 +468,10 @@ std::vector<float> draw(int table, int scene_frame, void* userdata) {
 }
 
 // 「キャッシュを消す」を押し、ログに出た「計算した数」を返す
-int clear_cache() {
-	auto* const button = item<FILTER_ITEM_BUTTON>(0, L"品質::キャッシュを消す");
-	button->callback2(&g_edit, nullptr, g_tables[0]->name, button->name);
+int clear_cache(int table = 0) {
+	auto* const button = item<FILTER_ITEM_BUTTON>(table, L"品質::キャッシュを消す");
+	button->callback2(&g_edit, nullptr, g_tables[table]->name, button->name);
+	if (!g_log.empty() && g_log.back().find("消すキャッシュはありません") != std::string::npos) return 0;	 // まだ描いていない
 	const std::string key = "計算した数 ";
 	const size_t at = g_log.back().find(key);
 	check(at != std::string::npos, "キャッシュを消すボタンのログ");
@@ -1357,10 +1369,184 @@ void test_play(void* fluid) {
 	check(pressure != last && heat != last && pressure != heat, "表示を変えると絵が変わる");
 	view->value = 0;
 	check(draw(0, played.rbegin()->first, fluid) == last, "表示を戻すと元の絵");
+}
 
-	// 流体化は素通し
-	ID3D11Texture2D* const before = image(L"object");
-	check(draw(1, kStart, nullptr) == last && image(L"object") == before, "流体化は素通し");
+//----------------------------------------------------------------------
+// 流体化
+
+constexpr int kOwnWidth = 80, kOwnHeight = 50;
+
+// 「流体化」を掛ける絵。画素ごとに色が違う
+std::vector<uint16_t> own_pixels() {
+	std::vector<uint16_t> pixels;
+	for (int y = 0; y < kOwnHeight; y++)
+		for (int x = 0; x < kOwnWidth; x++) {
+			const float a = x < 4 || x >= kOwnWidth - 4 ? 0.5f : 1.0f;
+			for (const float v : { a * static_cast<float>(x) / kOwnWidth, a * static_cast<float>(y) / kOwnHeight, a * ((x / 8 + y / 8) % 2 ? 0.9f : 0.1f), a }) pixels.push_back(f2d::float_to_half(v));
+		}
+	return pixels;
+}
+OBJECT_IMAGE_PARAM placed(float x, float y, float scale = 1.0f, float angle = 0.0f) {
+	OBJECT_IMAGE_PARAM p{};
+	p.x = x;
+	p.y = y;
+	p.rz = angle;
+	p.sx = p.sy = scale;
+	p.sz = p.alpha = 1.0f;
+	return p;
+}
+// scene_frame で「流体化」を掛けて、できた絵を返す
+std::vector<float> melt(int scene_frame) {
+	g_images[L"object"] = create_image(kOwnWidth, kOwnHeight, Color{});
+	const auto pixels = own_pixels();
+	g_context->UpdateSubresource(image(L"object"), 0, nullptr, pixels.data(), kOwnWidth * 8, 0);
+	g_param = {};
+	return draw(1, scene_frame, g_fluidize);
+}
+// 画面の真ん中から (x, y) の画素の、c 番目の値
+float at_pixel(const std::vector<float>& a, int x, int y, size_t c) { return a[(static_cast<size_t>(kHeight / 2 + y) * kWidth + static_cast<size_t>(kWidth / 2 + x)) * 4 + c]; }
+// 絵のある画素の、x の範囲の中の不透明度の合計
+double ink(const std::vector<float>& a, int from, int to) {
+	double sum = 0.0;
+	for (int y = 0; y < kHeight; y++)
+		for (int x = from; x < to; x++) sum += a[(static_cast<size_t>(y) * kWidth + static_cast<size_t>(x + kWidth / 2)) * 4 + 3];
+	return sum;
+}
+
+void test_fluidize(void*) {
+	g_fluidize = g_tables[1]->func_create(12);
+	// 掛ける物は、図形の上に「流体化」を付けた物
+	g_objects.clear();
+	g_objects.push_back({ 50, 0, kStart, kEnd, { { "図形", EDIT_HANDLE::EFFECT_TYPE_INPUT, { { "サイズ", "50" } }, {} }, { "流体化", EDIT_HANDLE::EFFECT_TYPE_FILTER, {}, {} } }, {} });
+	g_own_pose = [](int) { return placed(0.0f, 0.0f); };
+	item<FILTER_ITEM_TRACK>(1, L"品質::待つ時間")->value = 60.0;
+	const std::vector<float> original = [] {
+		std::vector<float> out;
+		for (const uint16_t p : own_pixels()) out.push_back(f2d::half_to_float(p));
+		return out;
+	}();
+	auto* const restore = item<FILTER_ITEM_TRACK>(1, L"復元度");
+	auto* const strength = item<FILTER_ITEM_TRACK>(1, L"強さ");
+	auto* const swirl = item<FILTER_ITEM_TRACK>(1, L"渦");
+	auto* const turbulence = item<FILTER_ITEM_TRACK>(1, L"乱れ");
+	auto* const start = item<FILTER_ITEM_TRACK>(1, L"開始");
+	const auto screen = static_cast<size_t>(kWidth * kHeight * 4);
+
+	// 動き始める前と、復元度100%は、全画素が元の絵と同じ
+	check(melt(kStart) == original, "始まりは、元の絵のまま");
+	restore->value = 100.0;
+	const auto kept = melt(kStart + 40);
+	check(kept == original && g_param.sx == 1.0f && g_param.x == 0.0f, "復元度100%は、元の絵と全画素が同じ");
+	restore->value = 0.0;
+
+	// 進めると溶ける。戻っても、別に作っても同じ絵
+	const auto later = melt(kStart + 40), early = melt(kStart + 10);
+	check(later.size() == screen && later != early && ink(later, -kWidth / 2, kWidth / 2) > 1000.0, "溶けた絵が、画面の大きさで出る");
+	check(melt(kStart + 40) == later && melt(kStart + 10) == early, "戻っても同じ絵");
+	void* const first = std::exchange(g_fluidize, g_tables[1]->func_create(13));
+	check(melt(kStart + 40) == later, "別に作っても同じ絵");
+	g_tables[1]->func_destroy(13, std::exchange(g_fluidize, first));
+	double low = 0.0, high = 0.0;
+	for (int y = -kHeight / 2; y < kHeight / 2; y++)
+		for (int x = -kWidth / 2; x < kWidth / 2; x++) (y < 0 ? high : low) += at_pixel(later, x, y, 3);
+	check(low > high * 1.05, "溶けた絵は、下へ落ちる");
+
+	// 復元度は見た目だけ。途中では、元の絵に近づく
+	clear_cache(1);
+	melt(kStart + 40);
+	restore->value = 50.0;
+	const auto half = melt(kStart + 40);
+	check(half != later && half.size() == screen, "復元度で絵が変わる");
+	restore->value = 0.0;
+	check(clear_cache(1) > 0, "「流体化」のキャッシュを消せる");
+
+	// 力がなければ、置いた所に、元の絵がそのまま出る。位置・拡大率・角度は打ち消す
+	strength->value = swirl->value = turbulence->value = 0.0;
+	const auto still = melt(kStart + 5);
+	check(std::abs(at_pixel(still, 3, 2, 0) - original[(static_cast<size_t>(kOwnHeight / 2 + 2) * kOwnWidth + kOwnWidth / 2 + 3) * 4]) < 0.01f && at_pixel(still, kOwnWidth / 2 + 2, 0, 3) == 0.0f, "力がなければ、元の絵のまま");
+	g_own_pose = [](int) { return placed(40.0f, -20.0f, 2.0f, 90.0f); };
+	const auto turned = melt(kStart + 5);
+	check(g_param.x == -40.0f && g_param.y == 20.0f && g_param.sx == 0.5f && g_param.rz == -90.0f, "オブジェクトの位置・拡大率・角度を打ち消す");
+	// 90度回すと、絵の右が下になる
+	check(at_pixel(turned, 40, -20 + 60, 0) > at_pixel(turned, 40, -20 - 60, 0) + 0.3f && at_pixel(turned, 40 + 60, -20, 3) == 0.0f, "回して大きくした絵が、画面の同じ所に出る");
+	g_own_pose = [](int) { return placed(0.0f, 0.0f); };
+
+	// 開始
+	strength->value = 100.0;
+	start->value = 0.5;
+	check(melt(kStart + 30) == original && melt(kStart + 50).size() == screen, "「開始」までは、元の絵のまま");
+	start->value = 0.0;
+
+	// 速く動かすと、大きく流れた物は、その場に残る
+	auto* const kind = item<FILTER_ITEM_SELECT>(1, L"種類");
+	kind->value = 1;
+	strength->value = 1000.0;
+	swirl->value = 20.0;
+	turbulence->value = 30.0;
+	g_own_pose = [](int frame) { return placed(std::clamp(-90.0f + 9.0f * static_cast<float>(frame - kStart - 30), -90.0f, 90.0f), 0.0f); };
+	check(melt(kStart + 30).size() == screen, "動き始める前");
+	const auto tail = melt(kStart + 50);
+	std::printf("後ろに残った量 %.0f、付いて行った量 %.0f\n", ink(tail, -100, 40), ink(tail, 50, 160));
+	check(ink(tail, -100, 40) > 100.0 && ink(tail, 50, 160) > 1500.0, "動かすと、絵は付いて行き、溶けた物は残る");
+	g_own_pose = [](int) { return placed(0.0f, 0.0f); };
+	kind->value = 0;
+	strength->value = 100.0;
+
+	// 個別オブジェクトは、まだそのまま
+	g_object.num = 3;
+	check(melt(kStart + 20) == original, "個別オブジェクトは、元の絵のまま");
+	g_object.num = 1;
+
+	// フィルタオブジェクト：大きさを変えず、縁の外は、縁の色の続き
+	g_object.flag = OBJECT_INFO::FLAG_FILTER_OBJECT;
+	g_images[L"object"] = create_image(kWidth, kHeight, { { 0.2f, 0.4f, 0.6f, 1.0f } });
+	ID3D11Texture2D* const framed = image(L"object");
+	g_param = {};
+	const auto all = draw(1, kStart + 20, g_fluidize);
+	check(image(L"object") == framed && std::all_of(all.begin(), all.end(), [](float v) { return v > 0.19f; }) && g_param.sx == 1.0f, "フィルタオブジェクトでは、画面の全体が溶け、縁に穴があかない");
+	g_object.flag = 0;
+
+	// 表示
+	auto* const view = item<FILTER_ITEM_SELECT>(1, L"表示");
+	const auto result = melt(kStart + 20);
+	for (const int kind : { 1, 2, 4, 6, 7 }) {
+		view->value = kind;
+		check(melt(kStart + 20) != result, "表示 " + std::to_string(kind));
+	}
+	view->value = 0;
+	check(melt(kStart + 20) == result, "表示を戻すと元の絵");
+
+	// 1つの「流体化」が、2つの物に掛かるとき（グループ制御に付けたとき）も、別々に続きから計算する
+	clear_cache(1);
+	const auto both = [&](int frame) {
+		g_object.id = 50;
+		const auto a = melt(frame);
+		g_object.id = 51;
+		g_own_pose = [](int) { return placed(50.0f, 0.0f); };
+		const auto b = melt(frame);
+		g_own_pose = [](int) { return placed(0.0f, 0.0f); };
+		return a != b;
+	};
+	bool apart = true;
+	for (int frame = kStart + 1; frame <= kStart + 20; frame++) apart = both(frame) && apart;
+	g_object.id = 0;
+	check(apart, "2つの物に掛けると、別々の絵になる");
+	check(clear_cache(1) >= 20, "2つの物の、それぞれの続きから計算する");
+
+	// 力の場のアンカーは、画面の位置に出る
+	item<FILTER_ITEM_SELECT>(1, L"力の場::数")->value = 1;
+	melt(kStart + 2);
+	check(!g_anchors.empty() && g_anchors.begin()->second.flag == ANCHOR_HANDLE::FLAG_SCREEN_POSITION, "アンカーは画面の位置に置く");
+	drag(g_anchors.begin()->first, 33.0f, 44.0f);
+	check(item<FILTER_ITEM_TRACK>(1, L"力の場1::X")->value == 33.0 && item<FILTER_ITEM_TRACK>(1, L"力の場1::Y")->value == 44.0, "ドラッグで「流体化」の項目が変わる");
+	item<FILTER_ITEM_SELECT>(1, L"力の場::数")->value = 0;
+
+	// 事前計算
+	item<FILTER_ITEM_BUTTON>(1, L"品質::事前計算")->callback2(&g_edit, nullptr, L"流体化", L"品質::事前計算");
+	check(logged({ "事前計算を始めた" }), "「流体化」も事前計算できる");
+	item<FILTER_ITEM_BUTTON>(1, L"品質::事前計算")->callback2(&g_edit, nullptr, L"流体化", L"品質::事前計算");
+	g_tables[1]->func_destroy(12, std::exchange(g_fluidize, nullptr));
+	g_objects.clear();
 }
 
 void test_times(void* fluid) {
@@ -1432,13 +1618,14 @@ bool run(const wchar_t* path, const std::wstring& name) {
 	test(L"groups", test_groups, EDIT_HANDLE::EDIT_STATE_EDIT);
 	test(L"past", test_past, EDIT_HANDLE::EDIT_STATE_EDIT);
 	test(L"times", test_times, EDIT_HANDLE::EDIT_STATE_EDIT);
+	test(L"fluidize", test_fluidize, EDIT_HANDLE::EDIT_STATE_SAVE);
 	check(found, "テストの名前");
 
 	auto* const button = item<FILTER_ITEM_BUTTON>(0, L"品質::キャッシュを消す");
 	button->callback2(&g_edit, nullptr, L"流体化", button->name);
-	check(logged({ "消すキャッシュはありません" }), "「流体化」には、まだキャッシュがない");
+	check(logged({ "消すキャッシュはありません" }), "まだ描かれていない「流体化」には、キャッシュがない");
 	item<FILTER_ITEM_BUTTON>(0, L"品質::事前計算")->callback2(&g_edit, nullptr, L"流体化", L"品質::事前計算");
-	check(logged({ "事前計算", "まだ動きません" }), "「流体化」の事前計算は、まだ動かない");
+	check(logged({ "事前計算を始められない", "まだ描かれていません" }), "まだ描かれていない「流体化」は、事前計算できない");
 	check(g_log_errors == 0, "エラーのログがない");
 
 	g_tables[0]->func_destroy(11, fluid);

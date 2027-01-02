@@ -81,7 +81,7 @@ private:
 // 計算シェーダーを1回動かす。StateScope の中で呼ぶ。終わると、使った画像を外す
 struct Dispatch {
 	ID3D11ComputeShader* shader = nullptr;
-	std::array<ID3D11Buffer*, 4> constants{};			  // b0〜b3
+	std::array<ID3D11Buffer*, 5> constants{};			  // b0〜b4
 	std::array<ID3D11ShaderResourceView*, 4> inputs{};	  // t0〜t3
 	ID3D11UnorderedAccessView* output = nullptr;		  // u0
 	UINT groups_x = 1, groups_y = 1;
