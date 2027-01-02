@@ -670,10 +670,12 @@ void test_look(ID3D11Device* d3d) {
 			CHECK(direct.at(x, y, 0) + direct.at(x, y, 1) + direct.at(x, y, 2) > 0.1f);
 		}
 		// 見た目の値：乗算済みアルファで、色と濃さが効く
-		LookParams red;
+		LookParams plain_look;	// 影も立体感もない、発生源の色のままの絵
+		plain_look.shadow = plain_look.relief = 0.0;
+		LookParams red = plain_look;
 		red.colors[0].g = red.colors[0].b = 0.0f;
 		Pixels white, colored, thick;
-		CHECK(look.draw(device, s.solver(), s.state(), View::Result, LookParams{}, writable.Get(), error) && read_texture(device, writable.Get(), white, error));
+		CHECK(look.draw(device, s.solver(), s.state(), View::Result, plain_look, writable.Get(), error) && read_texture(device, writable.Get(), white, error));
 		CHECK(look.draw(device, s.solver(), s.state(), View::Result, red, writable.Get(), error) && read_texture(device, writable.Get(), colored, error));
 		red.density = 3.0;
 		CHECK(look.draw(device, s.solver(), s.state(), View::Result, red, writable.Get(), error) && read_texture(device, writable.Get(), thick, error));
@@ -1143,7 +1145,7 @@ int main(int argc, char** argv) {
 		void (*run)(ID3D11Device*);
 	} tests[] = { { "pressure", test_pressure }, { "plume", test_plume }, { "order", test_order },
 				  { "cache", test_cache },		 { "change", test_change },		{ "fingerprint", test_fingerprint }, { "wait", test_wait }, { "pool", test_pool }, { "shortage", test_shortage },
-				  { "extreme", test_extreme }, { "long", test_long },	 { "smoke", test_smoke }, { "look", test_look },   { "device", test_device },
+				  { "extreme", test_extreme }, { "long", test_long },	 { "smoke", test_smoke }, { "look", test_look }, { "look_light", test_look_light }, { "look_color", test_look_color }, { "look_glow", test_look_glow }, { "look_extreme", test_look_extreme },   { "device", test_device },
 				  { "order_busy", test_order_busy }, { "extreme_closed", test_extreme_closed }, { "long_closed", test_long_closed },
 				  { "shapes", test_shapes }, { "emission", test_emission }, { "borders", test_borders }, { "drag", test_drag },
 				  { "layers", test_layers }, { "pictures", test_pictures },

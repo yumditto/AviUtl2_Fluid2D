@@ -1,8 +1,10 @@
 // 状態から絵を作る。流れは計算し直さない
 #pragma once
-#include <vector>
+#include <memory>
+#include <string>
 
 #include "core/params.h"
+#include "sim/canvas.h"
 #include "sim/device.h"
 #include "sim/solver.h"
 
@@ -29,25 +31,24 @@ public:
 	bool draw_sheet(Device& device, Solver& solver, const FluidState& state, const SheetLook& look, bool flow_map, ID3D11Texture2D* target, std::wstring& error);
 
 private:
-	// 絵を small_ に写して、縮めた絵も作る
-	bool shrink(Device& device, const SheetLook& look, std::wstring& error);
 	// target に直接書けなければ own_ に書く。finish で target に写す
 	bool open_target(Device& device, ID3D11Texture2D* target, Dispatch& pass, std::wstring& error);
 	void finish(Device& device, ID3D11Texture2D* target);
+	// 煙の絵を pass.output に描く。pass には、書く所と大きさが入っている
+	bool draw_smoke(Device& device, Solver& solver, const FluidState& state, const LookParams& params, UINT width, UINT height, Dispatch& pass, std::wstring& error);
+	// canvas_->drawn に、光のにじみを重ねて、pass.output に書く
+	bool add_glow(Device& device, Solver& solver, const LookParams& params, Dispatch& pass, std::wstring& error);
 
 	struct Shaders {
 		ComPtr<ID3D11ComputeShader> view, smoke;
 	};
 	Shaders shaders_[2];  // 障害物がないときと、あるとき
-	ComPtr<ID3D11ComputeShader> home_shader_, sheet_, halve_, dye_, dye_solid_;
+	ComPtr<ID3D11ComputeShader> light_, glow_bright_, glow_, glow_last_;
+	ComPtr<ID3D11ComputeShader> home_shader_, sheet_, dye_, dye_solid_;
+	Shrinker shrinker_;
+	std::shared_ptr<Canvas> canvas_;
 	Device::Texture own_;  // target に直接書けないときだけ使う
-	Device::Texture small_;	 // 絵と、それを半分ずつ縮めた絵（「流体化」だけ）
-	struct Level {	// small_ の1つの段
-		UINT width = 0, height = 0;
-		ComPtr<ID3D11ShaderResourceView> srv;
-		ComPtr<ID3D11UnorderedAccessView> uav;
-	};
-	std::vector<Level> levels_;
+	Chain small_;		   // 絵と、それを半分ずつ縮めた絵（「流体化」だけ）
 	ComPtr<ID3D11UnorderedAccessView> output_;
 	int generation_ = 0;
 };

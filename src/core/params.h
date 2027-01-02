@@ -147,13 +147,34 @@ struct FrameParams {
 	bool operator==(const FrameParams&) const = default;
 };
 
+enum class Coloring { Source = 0, Amount, Heat, Speed };	// 塗り方：発生源の色、濃さ・温度・速さでグラデーション（smoke_cs.hlsl と同じ値）
+constexpr int kMaxStops = 8;
+
 // 見た目だけに効く値。変えても流れは計算し直さない
 struct LookParams {
 	struct Color {
 		float r = 1.0f, g = 1.0f, b = 1.0f;
 	};
+	struct Stop {
+		Color color;
+		float at = 0.0f;  // 位置（0〜1）
+	};
 	std::array<Color, kMaxSources> colors;	// 発生源ごとの色。絵の色を使う発生源では使わない
 	double density = 1.0;					// 濃さ（1 = 100%）
+	// 色
+	Coloring coloring = Coloring::Source;
+	std::array<Stop, kMaxStops> gradient = { Stop{ { 0.0f, 0.0f, 0.0f }, 0.0f }, Stop{ { 0.5f, 0.5f, 0.5f }, 0.5f }, Stop{ {}, 1.0f } };
+	int stops = 3;				  // gradient の、使う数。位置の順に並べておく
+	double gradient_width = 1.0;  // 幅（1 = 100%）
+	// 光と影（1 = 100%。softness は 1 = 画面の100）
+	double contrast = 1.0, softness = 0.5, shadow = 0.5, relief = 0.3;
+	Color shadow_color = { 32 / 255.0f, 40 / 255.0f, 56 / 255.0f };
+	double light_direction = -60.0;	 // ライトのある向き（度）
+	Color light_color;
+	double light_strength = 1.0;
+	// 仕上げ
+	double exposure = 1.0;					// 露出（倍）
+	double glow = 0.0, glow_size = 40.0;	// 光のにじみ（1 = 100%）と、その広さ（px）
 };
 
 } // namespace f2d

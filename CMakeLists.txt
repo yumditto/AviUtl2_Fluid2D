@@ -68,8 +68,10 @@ if(WIN32)
 		fingerprint_cs
 		force_cs
 		gentle_cs
+		glow_cs
 		halve_cs
 		home_cs
+		light_cs
 		mg_coarse_cs
 		mg_prolong_cs
 		mg_restrict_cs
@@ -155,6 +157,8 @@ if(WIN32)
 	f2d_add_shader(fingerprint_cs fingerprint_things_cs /D F2D_THINGS)
 	f2d_add_shader(blur_cs blur_flow_cs /D F2D_FLOW)
 	f2d_add_shader(gentle_cs gentle_across_cs /D F2D_ACROSS)
+	f2d_add_shader(glow_cs glow_bright_cs /D F2D_BRIGHT)
+	f2d_add_shader(glow_cs glow_last_cs /D F2D_LAST)
 	f2d_add_shader(force_cs force_map_cs /D F2D_MELT /D F2D_MAP)
 	f2d_add_shader(force_cs force_map_solid_cs /D F2D_MELT /D F2D_MAP /D F2D_SOLID)
 	f2d_add_shader(force_cs force_melt_cs /D F2D_MELT)
@@ -172,6 +176,7 @@ if(WIN32)
 	endforeach()
 
 	add_library(f2dsim STATIC
+		src/sim/canvas.cpp
 		src/sim/device.cpp
 		src/sim/fingerprint.cpp
 		src/sim/gpu_clock.cpp
