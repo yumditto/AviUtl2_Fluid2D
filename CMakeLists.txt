@@ -68,6 +68,7 @@ if(WIN32)
 		fingerprint_cs
 		force_cs
 		gentle_cs
+		halve_cs
 		home_cs
 		mg_coarse_cs
 		mg_prolong_cs

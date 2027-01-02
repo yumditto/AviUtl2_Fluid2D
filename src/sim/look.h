@@ -1,5 +1,7 @@
 // 状態から絵を作る。流れは計算し直さない
 #pragma once
+#include <vector>
+
 #include "core/params.h"
 #include "sim/device.h"
 #include "sim/solver.h"
@@ -36,10 +38,16 @@ private:
 		ComPtr<ID3D11ComputeShader> view, smoke;
 	};
 	Shaders shaders_[2];  // 障害物がないときと、あるとき
-	ComPtr<ID3D11ComputeShader> home_shader_, sheet_;
+	ComPtr<ID3D11ComputeShader> home_shader_, sheet_, halve_;
 	Device::Texture own_;  // target に直接書けないときだけ使う
 	Device::Texture home_;	// 画素の角ごとの、元の位置（「流体化」だけ）
 	Device::Texture small_;	 // 絵と、それを半分ずつ縮めた絵（「流体化」だけ）
+	struct Level {	// small_ の1つの段
+		UINT width = 0, height = 0;
+		ComPtr<ID3D11ShaderResourceView> srv;
+		ComPtr<ID3D11UnorderedAccessView> uav;
+	};
+	std::vector<Level> levels_;
 	ComPtr<ID3D11UnorderedAccessView> output_;
 	int generation_ = 0;
 };

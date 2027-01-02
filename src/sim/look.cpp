@@ -5,6 +5,7 @@
 #include <cstdint>
 
 #include "core/sheet.h"
+#include "shaders/halve_cs.h"
 #include "shaders/home_cs.h"
 #include "shaders/sheet_cs.h"
 #include "shaders/smoke_cs.h"
@@ -94,6 +95,7 @@ bool Look::draw(Device& device, Solver& solver, const FluidState& state, View vi
 bool Look::shrink(Device& device, const SheetLook& look, std::wstring& error) {
 	D3D11_SHADER_RESOURCE_VIEW_DESC v{};
 	look.picture->GetDesc(&v);
+	if (!halve_ && !device.create_compute(g_halve_cs, sizeof(g_halve_cs), halve_, error)) return false;
 	if (small_.width != look.width || small_.height != look.height || small_.format != v.Format) {
 		D3D11_TEXTURE2D_DESC d{};
 		d.Width = look.width;
@@ -101,11 +103,27 @@ bool Look::shrink(Device& device, const SheetLook& look, std::wstring& error) {
 		d.ArraySize = 1;  // 段の数は0：1画素になるまで
 		d.Format = v.Format;
 		d.SampleDesc.Count = 1;
-		d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-		d.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+		d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
 		small_ = {};
-		HRESULT hr = device.device()->CreateTexture2D(&d, nullptr, &small_.texture);
-		if (SUCCEEDED(hr)) hr = device.device()->CreateShaderResourceView(small_.texture.Get(), nullptr, &small_.srv);
+		levels_.clear();
+		ID3D11Device* const d3d = device.device();
+		HRESULT hr = d3d->CreateTexture2D(&d, nullptr, &small_.texture);
+		if (SUCCEEDED(hr)) hr = d3d->CreateShaderResourceView(small_.texture.Get(), nullptr, &small_.srv);
+		for (UINT i = 0, w = look.width, h = look.height; SUCCEEDED(hr); i++, w = std::max(w / 2, 1u), h = std::max(h / 2, 1u)) {
+			D3D11_SHADER_RESOURCE_VIEW_DESC read{};
+			read.Format = v.Format;
+			read.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+			read.Texture2D.MostDetailedMip = i;
+			read.Texture2D.MipLevels = 1;
+			D3D11_UNORDERED_ACCESS_VIEW_DESC write{};
+			write.Format = v.Format;
+			write.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+			write.Texture2D.MipSlice = i;
+			Level& level = levels_.emplace_back(Level{ w, h, nullptr, nullptr });
+			hr = d3d->CreateShaderResourceView(small_.texture.Get(), &read, &level.srv);
+			if (SUCCEEDED(hr)) hr = d3d->CreateUnorderedAccessView(small_.texture.Get(), &write, &level.uav);
+			if (w == 1 && h == 1) break;
+		}
 		if (FAILED(hr)) {
 			small_ = {};
 			error = hr_text(L"縮めた絵を作れない", hr);
@@ -118,7 +136,20 @@ bool Look::shrink(Device& device, const SheetLook& look, std::wstring& error) {
 	ComPtr<ID3D11Resource> from;
 	look.picture->GetResource(&from);
 	device.context()->CopySubresourceRegion(small_.texture.Get(), 0, 0, 0, 0, from.Get(), 0, nullptr);
-	device.context()->GenerateMips(small_.srv.Get());
+	for (size_t i = 1; i < levels_.size(); i++) {
+		const Level &large = levels_[i - 1], &half = levels_[i];
+		const uint32_t sizes[4] = { large.width, large.height, half.width, half.height };  // halve_cs.hlsl の Halve と同じ並び
+		ComPtr<ID3D11Buffer> constants;
+		if (!device.create_constants(sizes, sizeof(sizes), constants, error)) return false;
+		Dispatch pass;
+		pass.shader = halve_.Get();
+		pass.constants[2] = constants.Get();
+		pass.inputs[0] = large.srv.Get();
+		pass.output = half.uav.Get();
+		pass.groups_x = groups_of(half.width);
+		pass.groups_y = groups_of(half.height);
+		run(device, pass);
+	}
 	return true;
 }
 
