@@ -41,8 +41,9 @@ struct Melting {
 		linked->link_motion();
 		return ok(s.advance(device, linked, frame, {}, error, Simulation::kNoLimit, &pictures) && s.done(), error);
 	}
-	Pixels draw(Simulation& s, const Record& r, int frame, double restore = 0.0, double left = 1.0, bool goes_on = false, bool map = false) {
+	Pixels draw(Simulation& s, const Record& r, int frame, double restore = 0.0, double left = 1.0, bool goes_on = false, bool map = false, double bleed = 0.0) {
 		SheetLook l;
+		l.bleed = bleed;
 		l.picture = view.Get();
 		l.width = width;
 		l.height = height;
@@ -112,6 +113,33 @@ Ink ink_of(const Pixels& p) {
 	return i;
 }
 } // namespace
+
+// にじみ：元の位置から離れた所ほど広がる。流れていない所と復元度100%は、元の絵のまま。0%では何もしない
+void test_sheet_bleed(ID3D11Device* d3d) {
+	Melting m(d3d, 100, 60);
+	Record r = melting_record();
+	r.frames[0].sheet.flow = 1.0f;
+	const Pixels original = m.original();
+	const int left = kWidth / 2 - 50, top = kHeight / 2 - 30;
+	Simulation s;
+	CHECK(m.run(s, r, 0) && exact(m.draw(s, r, 0, 0.0, 1.0, false, false, 1.0), original, left, top));
+	// となりの画素との差の合計。にじむほど小さい
+	const auto rough = [](const Pixels& p) {
+		double sum = 0.0;
+		for (UINT y = 0; y < p.height; y++)
+			for (UINT x = 1; x < p.width; x++) sum += std::abs(p.at(x, y, 3) - p.at(x - 1, y, 3));
+		return sum;
+	};
+	CHECK(m.run(s, r, 60));
+	const Pixels plain = m.draw(s, r, 60), some = m.draw(s, r, 60, 0.0, 1.0, false, false, 0.3), full = m.draw(s, r, 60, 0.0, 1.0, false, false, 1.0);
+	const Ink a = ink_of(plain), b = ink_of(some), c = ink_of(full);
+	std::printf("にじみ 0・30・100%%：隣との差 %.0f・%.0f・%.0f、不透明度の合計の比 %.3f・%.3f\n", rough(plain), rough(some), rough(full), b.sum / a.sum, c.sum / a.sum);
+	CHECK(rough(some) < 0.95 * rough(plain) && rough(full) < 0.8 * rough(plain));
+	CHECK(std::abs(b.sum / a.sum - 1.0) < 0.1 && std::abs(c.sum / a.sum - 1.0) < 0.15);
+	CHECK(all_finite(full.values) && *std::min_element(full.values.begin(), full.values.end()) >= 0.0f);
+	CHECK(exact(m.draw(s, r, 60, 1.0, 1.0, false, false, 1.0), original, left, top));
+	CHECK(m.draw(s, r, 60, 0.0, 1.0, false, true, 1.0).values == m.draw(s, r, 60, 0.0, 1.0, false, true).values);  // 流れマップの表示には効かない
+}
 
 // 復元度100%なら、どれだけ溶けたあとでも、全部の画素が元の絵と同じ。始まる前と、力がないときも同じ
 void test_sheet_keep(ID3D11Device* d3d) {
@@ -404,6 +432,14 @@ void test_sheet_emit(ID3D11Device* d3d) {
 		CHECK(stays && colored);
 	}
 	CHECK(exact(m.draw(s, r, 45, 1.0), original, left, top));
+	// にじみ：流れた色だけが広がり、量も色も変わらない。今の絵は、はっきりしたまま
+	const Pixels spread = m.draw(s, r, 45, 0.0, 1.0, false, false, 1.0);
+	bool kept = true;
+	for (UINT y = 0; y < 50; y++)
+		for (UINT x = 0; x < 120; x++)
+			for (UINT c = 0; c < 4; c++) kept = kept && spread.at(static_cast<UINT>(left) + x, static_cast<UINT>(top) + y, c) == original.at(0, 0, c);
+	std::printf("にじませたとき：絵の量は %.2f 倍\n", ink_of(spread).sum / before);
+	CHECK(kept && all_finite(spread.values) && std::abs(ink_of(spread).sum / before - 1.0) < 0.1 && spread.values != m.draw(s, r, 45).values);
 	const double half = ink_of(m.draw(s, r, 45, 0.5)).sum, all = 120.0 * 50.0;
 	CHECK(std::abs((half - all) / (before - all) - 0.5) < 0.05);	 // 流れた分が半分になる
 	CHECK(s.state().heat.texture == nullptr);

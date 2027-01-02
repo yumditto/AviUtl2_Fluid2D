@@ -20,6 +20,7 @@ struct SheetLook {
 	double restore = 0.0;  // 復元度（1 = 100%）
 	double left = 1.0;	   // 薄くなる時間で、残った割合
 	bool goes_on = false;  // 絵の外を、縁の色の続きにするか（画面全体の絵）。でなければ透明
+	double bleed = 0.0;	   // にじみ（1 = 100%）
 	double edge = 0.0;	   // 流れ出る端から、だんだん透明にする幅（px）。絵に掛からない長さにする
 };
 
@@ -34,17 +35,21 @@ private:
 	// target に直接書けなければ own_ に書く。finish で target に写す
 	bool open_target(Device& device, ID3D11Texture2D* target, Dispatch& pass, std::wstring& error);
 	void finish(Device& device, ID3D11Texture2D* target);
-	// 煙の絵を pass.output に描く。pass には、書く所と大きさが入っている
+	// 煙・インク・絵の具の絵を pass.output に描く。pass には、書く所と大きさが入っている
 	bool draw_smoke(Device& device, Solver& solver, const FluidState& state, const LookParams& params, UINT width, UINT height, Dispatch& pass, std::wstring& error);
+	// 煙の量（と、絵の色）を半分ずつ縮めた絵を、canvas_ に作る
+	bool shrink_smoke(Device& device, const FluidState& state, bool tint, std::wstring& error);
+	// 下書きの canvas_->drawn を用意する
+	bool open_drawn(Device& device, UINT width, UINT height, std::wstring& error);
 	// canvas_->drawn に、光のにじみを重ねて、pass.output に書く
 	bool add_glow(Device& device, Solver& solver, const LookParams& params, Dispatch& pass, std::wstring& error);
 
 	struct Shaders {
-		ComPtr<ID3D11ComputeShader> view, smoke;
+		ComPtr<ID3D11ComputeShader> view, smoke, ink, paint;
 	};
 	Shaders shaders_[2];  // 障害物がないときと、あるとき
 	ComPtr<ID3D11ComputeShader> light_, glow_bright_, glow_, glow_last_;
-	ComPtr<ID3D11ComputeShader> home_shader_, sheet_, dye_, dye_solid_;
+	ComPtr<ID3D11ComputeShader> home_shader_, sheet_, dye_, dye_solid_, bleed_;
 	Shrinker shrinker_;
 	std::shared_ptr<Canvas> canvas_;
 	Device::Texture own_;  // target に直接書けないときだけ使う

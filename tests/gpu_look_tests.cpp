@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <utility>
 
 #include "gpu_test_tools.h"
@@ -24,8 +25,8 @@ struct Studio {
 	ComPtr<ID3D11Texture2D> target;
 	std::wstring error;
 
-	Studio(Device& d, const Record& record, int frame) : device(d) {
-		CHECK(ok(simulation.advance(device, record, frame, error), error));
+	Studio(Device& d, const Record& record, int frame, Pictures* pictures = nullptr) : device(d) {
+		CHECK(ok(simulation.advance(device, std::make_shared<Record>(record), frame, {}, error, Simulation::kNoLimit, pictures), error) && simulation.done());
 		target = create_image(device.device(), static_cast<UINT>(record.setup.width), static_cast<UINT>(record.setup.height), D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
 	}
 	Pixels draw(const LookParams& params) {
@@ -230,6 +231,93 @@ void test_look_glow(ID3D11Device* d3d) {
 	CHECK(last_far > 100.0);
 }
 
+// インクと絵の具
+void test_look_ink(ID3D11Device* d3d) {
+	Device device;
+	std::wstring error;
+	CHECK(device.attach(d3d, error));
+	const StateScope scope(device);
+	using Color = LookParams::Color;
+	constexpr Color kBlue{ 0x20 / 255.0f, 0x60 / 255.0f, 1.0f }, kYellow{ 1.0f, 0xd0 / 255.0f, 0x20 / 255.0f };
+	Record one = straight(), two = one;
+	two.frames[0].sources[1] = two.frames[0].sources[0];  // 同じ所から、2つの色が同じだけ出る
+	Studio single(device, one, 20), both(device, two, 20);
+	const auto wet = [](Style style, Color a, Color b = {}) {
+		LookParams p;
+		p.style = style;
+		p.colors[0] = a, p.colors[1] = b;
+		p.bleed = p.pool = 0.0;
+		return p;
+	};
+	const UINT x = 160, y = 200;  // 発生源の真ん中。それぞれの煙の量は1
+	const auto seen = [&](const Pixels& p) { return Color{ p.at(x, y, 0) / p.at(x, y, 3), p.at(x, y, 1) / p.at(x, y, 3), p.at(x, y, 2) / p.at(x, y, 3) }; };
+	const auto apart = [](Color a, Color b) { return std::max({ std::abs(a.r - b.r), std::abs(a.g - b.g), std::abs(a.b - b.b) }); };
+	const auto green = [](Color c) { return c.g > 1.2f * c.r && c.g > 1.2f * c.b; };
+
+	// 青と黄は、インクでも絵の具でも緑になる。煙では、光の色が混ざって緑にならない
+	for (const auto& [a, b] : { std::pair(kBlue, kYellow), std::pair(Color{ 0.0f, 0.0f, 1.0f }, Color{ 1.0f, 1.0f, 0.0f }) }) {
+		const Color ink = seen(both.draw(wet(Style::Ink, a, b))), paint = seen(both.draw(wet(Style::Paint, a, b))), smoke = seen(both.draw([&] { auto p = flat(); p.colors[0] = a, p.colors[1] = b; return p; }()));
+		std::printf("青と黄：インク (%.2f %.2f %.2f)、絵の具 (%.2f %.2f %.2f)、煙 (%.2f %.2f %.2f)\n", ink.r, ink.g, ink.b, paint.r, paint.g, paint.b, smoke.r, smoke.g, smoke.b);
+		CHECK(green(paint) && paint.g > 0.45f && !green(smoke));
+		if (a.g > 0.0f) CHECK(green(ink));
+	}
+	// 絵の具は、1色だけなら選んだ色のまま。「吸収」で、薄い色にも深い色にもなる
+	double most = 0.0;
+	for (const Color c : { kBlue, kYellow, Color{ 1.0f, 1.0f, 1.0f }, Color{ 0.0f, 0.0f, 0.0f }, Color{ 1.0f, 0.0f, 0.0f }, Color{ 0.0f, 1.0f, 0.0f }, Color{ 0.5f, 0.5f, 0.5f }, Color{ 0.8f, 0.3f, 0.6f } })
+		most = std::max<double>(most, apart(seen(single.draw(wet(Style::Paint, c))), c));
+	std::printf("1色の絵の具の、選んだ色との差 %.4f\n", most);
+	CHECK(most < 0.02);
+	const auto sum = [](Color c) { return c.r + c.g + c.b; };
+	for (const Style style : { Style::Ink, Style::Paint }) {
+		auto p = wet(style, kBlue);
+		const Pixels normal = single.draw(p);
+		p.absorb = 0.0;
+		const Color none = seen(single.draw(p));
+		p.absorb = 3.0;
+		const Color deep = seen(single.draw(p));
+		CHECK(none.r > 0.97f && none.g > 0.97f && none.b > 0.97f && sum(deep) < 0.9f * sum(seen(normal)));
+		// 縁のたまり：縁の内側だけが濃い。にじみ：縁がずれて、少し広がる
+		p.absorb = 1.0;
+		p.pool = 1.0;
+		const Pixels edged = single.draw(p);
+		const auto on_white = [&](const Pixels& image, UINT i) { return image.at(i, y, 0) + image.at(i, y, 1) + image.at(i, y, 2) + 3.0f * (1.0f - image.at(i, y, 3)); };
+		UINT darker = 0;
+		for (UINT i = 0; i < normal.width; i++)
+			if (on_white(edged, i) < on_white(normal, i) - 0.1f) darker++;
+		std::printf("縁のたまり100%%で濃くなった幅 %u px、真ん中の色の差 %.3f\n", darker, apart(seen(edged), seen(normal)));
+		CHECK(darker > 2 && darker < 40 && apart(seen(edged), seen(normal)) < 0.05f);
+		p.pool = 0.0;
+		p.bleed = 1.0;
+		const Pixels spread = single.draw(p);
+		const double ratio = sum_of(spread, 3) / sum_of(normal, 3);
+		std::printf("にじみ100%%の、不透明度の合計の比 %.3f、画素の差 %.2f\n", ratio, worst(spread, normal));
+		CHECK(ratio > 0.9 && ratio < 1.4 && worst(spread, normal) > 0.3);
+	}
+	CHECK(worst(single.draw(wet(Style::Ink, {})), single.draw(wet(Style::Ink, {}))) == 0.0);
+	// 光と影・コントラスト・柔らかさは、インクと絵の具には効かない
+	auto plain = wet(Style::Paint, kBlue), lit = plain;
+	lit.contrast = 3.0, lit.softness = 1.0, lit.shadow = lit.relief = 1.0, lit.light_strength = 5.0;
+	CHECK(worst(single.draw(plain), single.draw(lit)) == 0.0);
+
+	// 絵の色を使う発生源も、色を選んだ発生源と同じに混ざる
+	Pictures pictures;
+	const auto picture = paint(device, 40, 40, [&](double, double) { return std::array<float, 4>{ kYellow.r, kYellow.g, kYellow.b, 1.0f }; });
+	CHECK(ok(pictures.add(device, 1, picture.Get(), Channel::Color, 1.0, -1, error), error));
+	Record from_picture = two;
+	auto& s = from_picture.frames[0].sources[1];
+	s.kind = SourceKind::Layer, s.picture = 1, s.width = s.height = 2.0f, s.blur = 0.0f;
+	s.channel = Channel::Alpha;
+	Studio chosen(device, from_picture, 1, &pictures);
+	s.channel = Channel::Color;
+	from_picture.setup.tint = true;
+	Studio tinted(device, from_picture, 1, &pictures);
+	for (const Style style : { Style::Ink, Style::Paint }) {
+		const double away = worst(chosen.draw(wet(style, kBlue, kYellow)), tinted.draw(wet(style, kBlue, { 1.0f, 0.0f, 1.0f })));
+		std::printf("絵の色を使うときと、色を選んだときの差 %.4f\n", away);
+		CHECK(away < 0.02);
+	}
+}
+
 // 端の値をどう組み合わせても、NaN や、とても大きい値にならない。障害物があっても、つながる端でも
 void test_look_extreme(ID3D11Device* d3d) {
 	Device device;
@@ -245,10 +333,12 @@ void test_look_extreme(ID3D11Device* d3d) {
 		r.frames[0].sources[0].smoke = 10.0f;
 		Studio studio(device, r, 25);
 		const Saved state = save(device, studio.simulation);
-		for (int i = 0; i < 64; i++) {
+		for (int i = 0; i < 96; i++) {
 			const auto pick = [&](int bit, double a, double b) { return i >> bit & 1 ? a : b; };
 			LookParams p;
 			p.density = pick(0, 10.0, 0.0);
+			p.style = static_cast<Style>(i / 32);
+			p.absorb = pick(1, 4.0, 0.0), p.bleed = pick(2, 1.0, 0.0), p.pool = pick(3, 1.0, 0.0);
 			p.contrast = pick(1, 4.0, 0.0);
 			p.softness = pick(2, 1.0, 0.0);
 			p.shadow = p.relief = pick(3, 1.0, 0.5);

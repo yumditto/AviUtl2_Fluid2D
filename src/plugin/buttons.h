@@ -4,7 +4,7 @@
 
 namespace f2d::buttons {
 
-// 「キャッシュを消す」のほかは、まだ、押すとログに出すだけ
+// 「初期値に戻す」は、まだ、押すとログに出すだけ
 void on_apply_preset(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, LPCWSTR item);
 void on_reset_group(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, LPCWSTR item);
 void on_precompute(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, LPCWSTR item);

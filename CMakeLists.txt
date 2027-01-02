@@ -58,6 +58,7 @@ if(WIN32)
 		advect_velocity_cs
 		advect_velocity_fine_cs
 		advect_warp_cs
+		bleed_cs
 		blur_cs
 		correct_heat_cs
 		correct_velocity_cs
@@ -71,6 +72,7 @@ if(WIN32)
 		glow_cs
 		halve_cs
 		home_cs
+		ink_cs
 		light_cs
 		mg_coarse_cs
 		mg_prolong_cs
@@ -98,6 +100,7 @@ if(WIN32)
 		correct_velocity
 		divergence
 		force
+		ink
 		project
 		smoke
 		view
@@ -163,6 +166,8 @@ if(WIN32)
 	f2d_add_shader(force_cs force_map_solid_cs /D F2D_MELT /D F2D_MAP /D F2D_SOLID)
 	f2d_add_shader(force_cs force_melt_cs /D F2D_MELT)
 	f2d_add_shader(force_cs force_melt_solid_cs /D F2D_MELT /D F2D_SOLID)
+	f2d_add_shader(ink_cs paint_cs /D F2D_PAINT)
+	f2d_add_shader(ink_cs paint_solid_cs /D F2D_PAINT /D F2D_SOLID)
 	f2d_add_shader(sheet_cs sheet_dye_cs /D F2D_DYE)
 	f2d_add_shader(sheet_cs sheet_dye_solid_cs /D F2D_DYE /D F2D_SOLID)
 	f2d_add_shader(project_cs project_fine_cs /D F2D_FINE)
@@ -216,6 +221,7 @@ if(F2D_BUILD_PLUGIN)
 		src/plugin/message_window.cpp
 		src/plugin/overlay.cpp
 		src/plugin/precompute.cpp
+		src/plugin/presets.cpp
 		src/plugin/redraw.cpp
 	)
 	set_target_properties(f2dplugin PROPERTIES OUTPUT_NAME ${F2D_PRODUCT} PREFIX "")

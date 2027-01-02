@@ -110,6 +110,7 @@ void check_order(Device& device, const Record& params, Pictures* pictures);
 void test_look_light(ID3D11Device* d3d);
 void test_look_color(ID3D11Device* d3d);
 void test_look_glow(ID3D11Device* d3d);
+void test_look_ink(ID3D11Device* d3d);
 void test_look_extreme(ID3D11Device* d3d);
 
 // gpu_motion_tests.cpp
@@ -131,6 +132,7 @@ void test_fine_extreme(ID3D11Device* d3d);
 
 // gpu_sheet_tests.cpp
 void test_sheet_keep(ID3D11Device* d3d);
+void test_sheet_bleed(ID3D11Device* d3d);
 void test_sheet_melt(ID3D11Device* d3d);
 void test_sheet_move(ID3D11Device* d3d);
 void test_sheet_order(ID3D11Device* d3d);

@@ -149,6 +149,7 @@ struct FrameParams {
 
 enum class Coloring { Source = 0, Amount, Heat, Speed };	// 塗り方：発生源の色、濃さ・温度・速さでグラデーション（smoke_cs.hlsl と同じ値）
 constexpr int kMaxStops = 8;
+enum class Style { Smoke = 0, Ink, Paint };	// 煙、インク、絵の具の描き方
 
 // 見た目だけに効く値。変えても流れは計算し直さない
 struct LookParams {
@@ -161,6 +162,7 @@ struct LookParams {
 	};
 	std::array<Color, kMaxSources> colors;	// 発生源ごとの色。絵の色を使う発生源では使わない
 	double density = 1.0;					// 濃さ（1 = 100%）
+	Style style = Style::Smoke;
 	// 色
 	Coloring coloring = Coloring::Source;
 	std::array<Stop, kMaxStops> gradient = { Stop{ { 0.0f, 0.0f, 0.0f }, 0.0f }, Stop{ { 0.5f, 0.5f, 0.5f }, 0.5f }, Stop{ {}, 1.0f } };
@@ -172,6 +174,8 @@ struct LookParams {
 	double light_direction = -60.0;	 // ライトのある向き（度）
 	Color light_color;
 	double light_strength = 1.0;
+	// インク（1 = 100%）。光と影はインクと絵の具に、これは煙に効かない
+	double absorb = 1.0, bleed = 0.2, pool = 0.2;  // 吸収、にじみ、縁のたまり
 	// 仕上げ
 	double exposure = 1.0;					// 露出（倍）
 	double glow = 0.0, glow_size = 40.0;	// 光のにじみ（1 = 100%）と、その広さ（px）

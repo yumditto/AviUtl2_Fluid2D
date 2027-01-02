@@ -151,6 +151,7 @@ int g_lines = 0, g_focus = 0, g_written = -1;	 // 引かれた線の数、選ん
 // 項目に付けた移動。区間の始まりのシーンのフレーム → 値。間はまっすぐ移る
 std::map<std::wstring, std::map<int, double>> g_moves;
 int g_track_reads = 0;	// 過去の値を読まれた数
+int g_item_writes = 0;	// ボタンから書かれた値の数
 int g_alias_reads = 0;	// 設定の文字列を読まれた数
 bool g_same_scene = false;	// 前に描いた物と、同じ1回の描画の中か
 
@@ -377,9 +378,41 @@ void setup_edit() {
 		static std::string text;
 		const auto move = g_moves.find(name);
 		text = "";
+		const auto* const any = item<FILTER_ITEM_TRACK>(table_of(effect), name);
+		const std::wstring type = any->type;
+		if (type == L"select") {
+			const auto* const select = reinterpret_cast<const FILTER_ITEM_SELECT*>(any);
+			for (const auto* i = select->list; i->name; i++)
+				if (i->value == select->value) text = narrow(i->name);
+			return text.c_str();
+		}
+		if (type == L"color2") {
+			char hex[8];
+			std::snprintf(hex, sizeof(hex), "%06x", static_cast<unsigned>(reinterpret_cast<const FILTER_ITEM_COLOR*>(any)->value.code) & 0xffffffu);
+			return (text = hex).c_str();
+		}
+		if (type == L"check") return (text = reinterpret_cast<const FILTER_ITEM_CHECK*>(any)->value ? "1" : "0").c_str();
 		if (move == g_moves.end()) return (text = std::to_string(item<FILTER_ITEM_TRACK>(table_of(effect), name)->value)).c_str();
 		for (const auto& [frame, value] : move->second) text += std::to_string(value) + ",";
 		return (text += "直線移動,0").c_str();
+	};
+	// 保存される形の文字列を、値に戻す。移動のある項目に書くと、本物は落ちる
+	e.set_effect_item_value = [](EFFECT_HANDLE effect, LPCWSTR name, LPCSTR value) {
+		check(!g_moves.contains(name), "移動のある項目に書いた：" + narrow(name));
+		auto* const any = item<FILTER_ITEM_TRACK>(table_of(effect), name);
+		const std::wstring type = any->type;
+		g_item_writes++;
+		if (type == L"track2") any->value = std::atof(value);
+		else if (type == L"check") reinterpret_cast<FILTER_ITEM_CHECK*>(any)->value = *value == '1';
+		else if (type == L"color2") reinterpret_cast<FILTER_ITEM_COLOR*>(any)->value = PIXEL_RGBA::FROM_CODE(static_cast<int>(std::strtol(value, nullptr, 16)));
+		else {
+			auto* const select = reinterpret_cast<FILTER_ITEM_SELECT*>(any);
+			const auto* i = select->list;
+			while (i->name && narrow(i->name) != value) i++;
+			check(i->name != nullptr, "選択肢にない：" + std::string(value));
+			if (i->name) select->value = i->value;
+		}
+		return true;
 	};
 	e.get_effect_track_value = [](EFFECT_HANDLE effect, LPCWSTR name, double frame, double* value) {
 		if (const FakeEffect* const f = fake_effect(effect); f && table_of(effect) == 0) {
@@ -523,6 +556,61 @@ void test_moves(void* fluid) {
 	check(g_log.size() == lines + 1 && g_log.back().find("キャッシュを消した") != std::string::npos, "本体のキャッシュを破棄");
 }
 
+// プリセットの「適用」
+void test_presets(void* fluid) {
+	constexpr int kFrame = kStart + 20;
+	auto* const preset = item<FILTER_ITEM_SELECT>(0, L"プリセット::プリセット");
+	auto* const button = item<FILTER_ITEM_BUTTON>(0, L"プリセット::適用");
+	const auto apply = [&](int id) {
+		preset->value = id;
+		button->callback2(&g_edit, &g_object, g_tables[0]->name, button->name);
+	};
+	const auto values = [] {
+		std::map<std::wstring, std::string> all;
+		for (void** p = g_tables[0]->items; *p; p++) {
+			const auto* const i = static_cast<FILTER_ITEM_TRACK*>(*p);
+			const std::wstring type = i->type;
+			if ((type == L"track2" || type == L"select" || type == L"check" || type == L"color2") && std::wcscmp(i->name, L"プリセット::プリセット") != 0) all[i->name] = g_edit.get_effect_item_value(&g_tables[0], i->name);
+		}
+		return all;
+	};
+	// この画面は小さいので、発生源を見える所に置いてから描く
+	const auto picture = [&] {
+		auto *const x = item<FILTER_ITEM_TRACK>(0, L"発生源1::X"), *const y = item<FILTER_ITEM_TRACK>(0, L"発生源1::Y");
+		const double old_x = std::exchange(x->value, 0.0), old_y = std::exchange(y->value, 0.0);
+		const auto pixels = draw(0, kFrame, fluid);
+		x->value = old_x, y->value = old_y;
+		return pixels;
+	};
+	apply(0);
+	const auto initial = values();
+	std::vector<std::vector<float>> images = { picture() };
+	for (const int id : { 1, 4, 5 }) {
+		apply(id);
+		check(g_log.back().find("を適用した") != std::string::npos && g_log.back().find("変えられなかった項目 0") != std::string::npos, "プリセットのログ " + std::to_string(id));
+		const auto now = values();
+		check(now != initial, "項目が変わる " + std::to_string(id));
+		images.push_back(picture());
+		for (size_t i = 0; i + 1 < images.size(); i++) check(images[i] != images.back(), "ほかのプリセットと違う絵 " + std::to_string(id));
+		// どれから移っても、同じ値になる
+		apply(5), apply(1), apply(id);
+		check(values() == now, "前のプリセットが残らない " + std::to_string(id));
+	}
+	apply(0);
+	check(values() == initial, "「煙」で、初期値に戻る");
+	const int writes = g_item_writes;
+	apply(0);
+	check(g_item_writes == writes, "同じ値は書かない");
+	apply(2);
+	check(g_item_writes == writes && g_log.back().find("まだ作っていません") != std::string::npos, "まだないプリセット");
+	// 中間点のある項目には書かない
+	g_moves[L"発生源1::Y"] = { { kStart, 10.0 }, { kEnd, 20.0 } };
+	apply(4);
+	check(g_log.back().find("発生源1::Y") != std::string::npos && item<FILTER_ITEM_SELECT>(0, L"種類")->value == 2, "中間点のある項目だけを残す");
+	g_moves.clear();
+	apply(0);
+}
+
 // アンカーをつまんで動かす。本体と同じように、項目の値を書き換える
 void drag(int index, float x, float y) {
 	const auto a = g_anchors.find(index);
@@ -606,6 +694,19 @@ void test_looks(void* fluid) {
 	gradient->num = 3;
 	paint->value = 0;
 	check(draw(0, kFrame, fluid) == first, "戻せば元の絵");
+
+	// インクと絵の具。光と影は効かず、「インク」の項目が効く
+	auto* const kind = item<FILTER_ITEM_SELECT>(0, L"種類");
+	for (const auto& [value, name] : { std::pair(2, "インク"), std::pair(3, "絵の具") }) {
+		kind->value = value;
+		const auto wet = differs(first, name);
+		for (const wchar_t* part : { L"インク::吸収", L"インク::にじみ", L"インク::縁のたまり" }) try_track(part, 100.0 - track(part)->value * 0.5, wet);
+		const double old_shadow = std::exchange(track(L"光と影::影の濃さ")->value, 0.0);
+		check(draw(0, kFrame, fluid) == wet, std::string("光と影は効かない：") + name);
+		track(L"光と影::影の濃さ")->value = old_shadow;
+	}
+	kind->value = 0;
+	check(draw(0, kFrame, fluid) == first, "煙に戻せば元の絵");
 	check(clear_cache() - before == 60 + 20, "見た目だけの項目では、計算し直さない");
 	check(g_log.back().find("描く時間は平均") != std::string::npos, "「キャッシュを消す」のログに、絵を描く時間も出す");
 }
@@ -1564,6 +1665,12 @@ void test_fluidize(void*) {
 	const auto half = melt(kStart + 40);
 	check(half != later && half.size() == screen, "復元度で絵が変わる");
 	restore->value = 0.0;
+	auto* const bleed = item<FILTER_ITEM_TRACK>(1, L"絵::にじみ");
+	bleed->value = 100.0;
+	const auto wet = melt(kStart + 40);
+	check(wet != later && std::abs(ink(wet, -kWidth / 2, kWidth / 2) / ink(later, -kWidth / 2, kWidth / 2) - 1.0) < 0.15, "にじみで絵が変わり、量はあまり変わらない");
+	bleed->value = 0.0;
+	check(melt(kStart + 40) == later, "にじみを0に戻せば、元の絵");
 	check(clear_cache(1) > 0, "「流体化」のキャッシュを消せる");
 
 	// 力がなければ、置いた所に、元の絵がそのまま出る。位置・拡大率・角度は打ち消す
@@ -1885,6 +1992,7 @@ bool run(const wchar_t* path, const std::wstring& name) {
 	// 設定を続けて変えると短く待つので、書き出しにして、いつも最後まで計算させる
 	test(L"play", test_play, EDIT_HANDLE::EDIT_STATE_EDIT);
 	test(L"looks", test_looks, EDIT_HANDLE::EDIT_STATE_SAVE);
+	test(L"presets", test_presets, EDIT_HANDLE::EDIT_STATE_SAVE);
 	test(L"sources", test_sources, EDIT_HANDLE::EDIT_STATE_SAVE);
 	test(L"moves", test_moves, EDIT_HANDLE::EDIT_STATE_SAVE);
 	test(L"wait", test_wait, EDIT_HANDLE::EDIT_STATE_EDIT);

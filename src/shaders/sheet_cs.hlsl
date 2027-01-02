@@ -1,5 +1,6 @@
 // 「流体化」した絵を描く。画素ごとに元の位置（home_cs）を調べて、今のフレームの絵をそこから読む
 // F2D_DYE を付けると「絵を出し続ける」の物。今のフレームの絵を曲げずに描き、そのまわりに、流れた絵の色を描く
+#include "smoke.hlsli"
 #include "solids.hlsli"
 cbuffer Cloth : register(b2) {
 	float4 to_picture[2];  // 画面の位置（px）を、絵の画素の位置にする（2行）
@@ -12,10 +13,14 @@ cbuffer Cloth : register(b2) {
 	uint goes_on;		   // 絵の外を、縁の色の続きにするなら1。0なら透明
 	uint levels;		   // picture の、縮めた絵の段の数（1段ごとに半分）
 	float edge;			   // 流れ出る端から、だんだん透明にする幅（px）。0なら、しない
+	float bleed;		   // にじみ（1 = 100%）。F2D_DYE だけで使う。ほかでは、描いたあとで bleed_cs がにじませる
+	float bleed_level;	   // そのとき読む、soft の段。マイナスは、もとの色から混ぜていく
 };
 #ifdef F2D_DYE
 Texture2D<float4> smoke : register(t0);	 // 流れた絵の濃さ（1つ目の数）と、色×濃さ
 Texture2D<float4> tint : register(t1);
+Texture2D<float4> soft : register(t4);	// 半分ずつ縮めた smoke と tint
+Texture2D<float4> soft_tint : register(t5);
 #else
 Texture2D<float4> home : register(t0);	 // home_cs の結果
 #endif
@@ -105,6 +110,12 @@ float4 dye_at(int2 c) {
 		v[k] = float4(tint[i].rgb, smoke[i].x);
 	}
 	float4 sum = lerp(lerp(v[0], v[1], f.x), lerp(v[2], v[3], f.x), f.y);
+	[branch] if (bleed > 0.0) {
+		const float2 p = float2(c) + 0.5;
+		const int level = int(max(bleed_level, 0.0));
+		const float4 near_one = float4(soft_at(soft_tint, p, level).rgb, soft_at(soft, p, level).x);
+		sum = bleed_level < 0.0 ? lerp(near_one, sum, -bleed_level) : lerp(near_one, float4(soft_at(soft_tint, p, level + 1).rgb, soft_at(soft, p, level + 1).x), frac(bleed_level));
+	}
 	sum /= max(sum.a, 1.0);
 #ifdef F2D_SOLID
 	sum *= saturate(solid_nearest(float2(c) + 0.5) + 0.5);	// 障害物の形に切り抜く
