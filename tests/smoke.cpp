@@ -481,6 +481,7 @@ int clear_cache(int table = 0) {
 	check(g_log.back().find("違った数 0") != std::string::npos, "計算し直しても同じ結果");
 	const int computed = at == std::string::npos ? 0 : std::atoi(g_log.back().c_str() + at + key.size());
 	check((computed > 0) == (g_log.back().find("計算の時間は平均") != std::string::npos), "「キャッシュを消す」のログに、計算の時間も出す");
+	check((computed > 0) == (g_log.back().find("描く時間は平均") != std::string::npos), "「キャッシュを消す」のログに、絵を描く時間も出す");
 	return computed;
 }
 
@@ -1408,7 +1409,7 @@ void test_play(void* fluid) {
 	const auto& last = played.rbegin()->second;
 	check(last.size() == static_cast<size_t>(kWidth * kHeight * 4), "流体の大きさは画面と同じ");
 	const size_t source = (static_cast<size_t>(kHeight / 2 + 50) * kWidth + kWidth / 2) * 4;  // 発生源の真ん中
-	check(last[source] > 0.9f && last[source + 3] > 0.9f && last[3] == 0.0f, "発生源に煙があり、隅は透明");
+	check(last[source] > 0.6f && last[source + 3] > 0.9f && last[3] == 0.0f, "発生源に煙があり（影で少し暗い）、隅は透明");
 	check(played.begin()->second != last, "時間がたつと変わる");
 	// 戻っても、別の順でも同じ絵
 	for (auto i = played.rbegin(); i != played.rend(); ++i) check(draw(0, i->first, fluid) == i->second, "逆順で同じ絵");
