@@ -46,46 +46,57 @@ void set(const ANCHOR_SECTION& anchor, FILTER_ITEM_TRACK* item, float value) {
 struct Target {
 	FILTER_ITEM_TRACK *x, *y;
 };
-Target position_of(const ANCHOR_SECTION& anchor) {
+Target position_of(const ANCHOR_SECTION& anchor, const ui::EffectItems& items) {
 	const int k = anchor.index / kParts;
-	const auto& ui = ui::fluid();
+	const auto& ui = items.common;
 	if (k >= kFirstForce) return { ui.force[k - kFirstForce].x, ui.force[k - kFirstForce].y };
 	if (k >= kFirstObstacle) return { ui.obstacle[k - kFirstObstacle].x, ui.obstacle[k - kFirstObstacle].y };
-	const auto& s = ui.source[k];
+	const auto& s = ui::fluid().source[k];
 	return anchor.index % kParts == kEnd ? Target{ s.x2, s.y2 } : Target{ s.x, s.y };
 }
-FILTER_ITEM_TRACK* turn_of(const ANCHOR_SECTION& anchor) {
+FILTER_ITEM_TRACK* turn_of(const ANCHOR_SECTION& anchor, const ui::EffectItems& items) {
 	const int k = anchor.index / kParts;
-	const auto& ui = ui::fluid();
+	const auto& ui = items.common;
 	if (k >= kFirstForce) return ui.force[k - kFirstForce].direction;
 	if (k >= kFirstObstacle) return ui.obstacle[k - kFirstObstacle].angle;
-	return anchor.index % kParts == kAngle ? ui.source[k].angle : ui.source[k].direction;
+	return anchor.index % kParts == kAngle ? ui::fluid().source[k].angle : ui::fluid().source[k].direction;
 }
 bool known(const ANCHOR_SECTION& anchor) { return anchor.index >= 0 && anchor.index < (kFirstForce + kMaxForces) * kParts; }
 
+// 本体に渡す関数。items は、どちらの効果のアンカーか
+template <const ui::EffectItems& (*items)()>
 void on_move(ANCHOR_SECTION* anchor) {
 	if (!known(*anchor)) return;
-	const Target to = position_of(*anchor);
+	const Target to = position_of(*anchor, items());
 	set(*anchor, to.x, anchor->x);
 	set(*anchor, to.y, anchor->y);
 }
 
+template <const ui::EffectItems& (*items)()>
 void on_turn(ANCHOR_SECTION* anchor) {
 	if (!known(*anchor) || !anchor->param) return;
 	const Turn& t = *static_cast<const Turn*>(anchor->param);
 	const float degree = std::atan2(anchor->y - t.center.y, anchor->x - t.center.x) * kDegree;
 	// 何回転もしている値を保つため、始めの値にいちばん近い角度にする
-	set(*anchor, turn_of(*anchor), t.degree + std::remainder(degree - t.degree, 360.0f));
+	set(*anchor, turn_of(*anchor, items()), t.degree + std::remainder(degree - t.degree, 360.0f));
 }
 
-void line(const ANCHOR_HANDLE& a, Point from, Point to) { a.set_anchor_line(from.x, from.y, 0.0f, to.x, to.y, 0.0f, 0); }
+// アンカーを置く所。「流体化」では、オブジェクトを動かしても、画面の位置で置く
+struct Board {
+	const ANCHOR_HANDLE& handle;
+	bool fluidize;
 
-void circle(const ANCHOR_HANDLE& a, Point center, float radius) {
+	int flag() const { return fluidize ? ANCHOR_HANDLE::FLAG_SCREEN_POSITION : 0; }
+};
+
+void line(const Board& a, Point from, Point to) { a.handle.set_anchor_line(from.x, from.y, 0.0f, to.x, to.y, 0.0f, a.flag()); }
+
+void circle(const Board& a, Point center, float radius) {
 	constexpr int kSides = 32;
 	for (int i = 0; i < kSides; i++) line(a, center + polar(360.0f * i / kSides, radius), center + polar(360.0f * (i + 1) / kSides, radius));
 }
 
-void box(const ANCHOR_HANDLE& a, Point center, float half_width, float half_height, float angle) {
+void box(const Board& a, Point center, float half_width, float half_height, float angle) {
 	Point corner[4];
 	for (int i = 0; i < 4; i++) corner[i] = center + polar(angle, i == 0 || i == 3 ? -half_width : half_width) + polar(angle + 90.0f, i < 2 ? -half_height : half_height);
 	for (int i = 0; i < 4; i++) line(a, corner[i], corner[(i + 1) % 4]);
@@ -93,16 +104,16 @@ void box(const ANCHOR_HANDLE& a, Point center, float half_width, float half_heig
 
 // k 番目の物（障害物は kFirstObstacle から、力の場は kFirstForce から）のアンカーを置く
 struct Placer {
-	const ANCHOR_HANDLE& handle;
+	const Board& board;
 	int k;
 
-	void move(Part part, Point p) const { handle.set_anchor_move_point(k * kParts + part, p.x, p.y, 0.0f, 0, &on_move); }
+	void move(Part part, Point p) const { board.handle.set_anchor_move_point(k * kParts + part, p.x, p.y, 0.0f, board.flag(), board.fluidize ? &on_move<ui::fluidize_effect> : &on_move<ui::fluid_effect>); }
 	// center から degree の向きに length だけ離れた、小さい点
 	void turn(Part part, Point center, float degree, float length) const {
 		Turn t{ center, degree };
 		const Point p = center + polar(degree, length);
-		line(handle, center, p);
-		handle.set_anchor_move_point_param(k * kParts + part, p.x, p.y, 0.0f, ANCHOR_HANDLE::FLAG_SMALL_POINT, &t, sizeof(t), &on_turn);
+		line(board, center, p);
+		board.handle.set_anchor_move_point_param(k * kParts + part, p.x, p.y, 0.0f, ANCHOR_HANDLE::FLAG_SMALL_POINT | board.flag(), &t, sizeof(t), board.fluidize ? &on_turn<ui::fluidize_effect> : &on_turn<ui::fluid_effect>);
 	}
 };
 
@@ -115,14 +126,14 @@ void place_source(const Placer& a, const ui::SourceItems& s, float half_x, float
 	case ui::kSourcePoint:
 	case ui::kSourceCircle: {
 		const float radius = of(s.size) * 0.5f;
-		circle(a.handle, start, radius);
+		circle(a.board, start, radius);
 		a.turn(kDirection, start, direction, radius + kArm);
 		a.move(kStart, start);
 		break;
 	}
 	case ui::kSourceLine: {
 		const Point end{ of(s.x2), of(s.y2) };
-		line(a.handle, start, end);
+		line(a.board, start, end);
 		a.turn(kDirection, { (start.x + end.x) * 0.5f, (start.y + end.y) * 0.5f }, direction, of(s.size) * 0.5f + kArm);
 		a.move(kStart, start);
 		a.move(kEnd, end);
@@ -130,7 +141,7 @@ void place_source(const Placer& a, const ui::SourceItems& s, float half_x, float
 	}
 	case ui::kSourceBox: {
 		const float angle = of(s.angle), w = of(s.width) * 0.5f, h = of(s.height) * 0.5f;
-		box(a.handle, start, w, h, angle);
+		box(a.board, start, w, h, angle);
 		// 四角の中を通る長さに合わせて、アンカーを外に出す
 		const float c = std::abs(std::cos((direction - angle) / kDegree)), n = std::abs(std::sin((direction - angle) / kDegree));
 		a.turn(kDirection, start, direction, std::min(c > 1e-3f ? w / c : 1e6f, n > 1e-3f ? h / n : 1e6f) + kArm);
@@ -152,12 +163,12 @@ void place_obstacle(const Placer& a, const ui::ObstacleItems& o) {
 	const Point center{ of(o.x), of(o.y) };
 	switch (o.kind->value) {
 	case ui::kObstacleCircle:
-		circle(a.handle, center, of(o.size) * 0.5f);
+		circle(a.board, center, of(o.size) * 0.5f);
 		a.move(kStart, center);
 		break;
 	case ui::kObstacleBox: {
 		const float w = of(o.width) * 0.5f;
-		box(a.handle, center, w, of(o.height) * 0.5f, of(o.angle));
+		box(a.board, center, w, of(o.height) * 0.5f, of(o.angle));
 		a.turn(kAngle, center, of(o.angle), w);
 		a.move(kStart, center);
 		break;
@@ -175,24 +186,25 @@ void place_force(const Placer& a, const ui::ForceItems& f) {
 		constexpr float kHalf = 300.0f;	 // 帯はどこまでも続くので、真ん中の近くだけを描く
 		for (const float side : { -radius, radius }) {
 			const Point middle = center + polar(direction + 90.0f, side);
-			line(a.handle, middle + polar(direction, -kHalf), middle + polar(direction, kHalf));
+			line(a.board, middle + polar(direction, -kHalf), middle + polar(direction, kHalf));
 		}
 		a.turn(kDirection, center, direction, radius + kArm);
 	} else {
-		circle(a.handle, center, radius);
+		circle(a.board, center, radius);
 	}
 	a.move(kStart, center);
 }
 
 } // namespace
 
-void place(const FILTER_PROC_VIDEO& video) {
-	const ANCHOR_HANDLE* const a = video.anchor;
-	if (!a) return;
-	const auto& ui = ui::fluid();
-	for (int k = 0; k < std::min(ui.source_count->value, kMaxSources); k++) place_source({ *a, k }, ui.source[k], video.scene->width * 0.5f, video.scene->height * 0.5f);
-	for (int k = 0; k < std::min(ui.obstacle_count->value, kMaxObstacles); k++) place_obstacle({ *a, kFirstObstacle + k }, ui.obstacle[k]);
-	for (int k = 0; k < std::min(ui.force_count->value, kMaxForces); k++) place_force({ *a, kFirstForce + k }, ui.force[k]);
+void place(const FILTER_PROC_VIDEO& video, const ui::EffectItems& items) {
+	if (!video.anchor) return;
+	const Board board{ *video.anchor, items.fluidize != nullptr };
+	const auto& ui = items.common;
+	if (items.fluid)
+		for (int k = 0; k < std::min(items.fluid->source_count->value, kMaxSources); k++) place_source({ board, k }, items.fluid->source[k], video.scene->width * 0.5f, video.scene->height * 0.5f);
+	for (int k = 0; k < std::min(ui.obstacle_count->value, kMaxObstacles); k++) place_obstacle({ board, kFirstObstacle + k }, ui.obstacle[k]);
+	for (int k = 0; k < std::min(ui.force_count->value, kMaxForces); k++) place_force({ board, kFirstForce + k }, ui.force[k]);
 }
 
 } // namespace f2d::anchors

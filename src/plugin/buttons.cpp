@@ -15,12 +15,12 @@ void on_reset_group(EDIT_SECTION*, OBJECT_HANDLE, LPCWSTR, LPCWSTR) { not_yet(L"
 void on_precompute(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, LPCWSTR) {
 	const EFFECT_HANDLE handle = edit->find_effect(object, effect);
 	const int64_t id = handle ? edit->get_effect_id(handle) : 0;
-	if (is_fluid(id)) precompute::toggle(*edit, object, id);
-	else not_yet(L"事前計算");  // 「流体化」と、まだ描かれていない「流体」
+	if (has_effect(id)) precompute::toggle(*edit, object, id);
+	else log::info(L"事前計算を始められない：まだ描かれていません");
 }
 void on_clear_cache(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, LPCWSTR) {
 	const EFFECT_HANDLE handle = edit->find_effect(object, effect);
-	if (!handle || !clear_fluid(edit->get_effect_id(handle))) log::info(L"消すキャッシュはありません");
+	if (!handle || !clear_effect(edit->get_effect_id(handle))) log::info(L"消すキャッシュはありません");
 }
 
 } // namespace f2d::buttons

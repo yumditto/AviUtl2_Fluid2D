@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "core/alias.h"
+#include "core/sheet.h"
 #include "shaders/advect_heat_cs.h"
 #include "shaders/advect_heat_solid_cs.h"
 #include "shaders/advect_smoke_cs.h"
@@ -17,6 +18,8 @@
 #include "shaders/advect_velocity_fine_cs.h"
 #include "shaders/advect_velocity_fine_solid_cs.h"
 #include "shaders/advect_velocity_solid_cs.h"
+#include "shaders/advect_warp_cs.h"
+#include "shaders/advect_warp_solid_cs.h"
 #include "shaders/blur_cs.h"
 #include "shaders/blur_flow_cs.h"
 #include "shaders/blur_solid_cs.h"
@@ -24,11 +27,14 @@
 #include "shaders/correct_heat_solid_cs.h"
 #include "shaders/correct_velocity_cs.h"
 #include "shaders/correct_velocity_solid_cs.h"
+#include "shaders/cover_cs.h"
 #include "shaders/divergence_cs.h"
 #include "shaders/divergence_solid_cs.h"
 #include "shaders/eddy_cs.h"
 #include "shaders/emit_cs.h"
 #include "shaders/force_cs.h"
+#include "shaders/force_map_cs.h"
+#include "shaders/force_map_solid_cs.h"
 #include "shaders/force_solid_cs.h"
 #include "shaders/gentle_across_cs.h"
 #include "shaders/gentle_cs.h"
@@ -73,32 +79,35 @@ bool create_heat(Device& device, const Grid& g, Device::Texture& out, std::wstri
 bool create_smoke(Device& device, const Grid& g, Device::Texture& out, std::wstring& error, Place place = Place::Vram) {
 	return device.create_texture(static_cast<UINT>(g.smoke_x), static_cast<UINT>(g.smoke_y), DXGI_FORMAT_R16G16B16A16_FLOAT, out, error, place);
 }
+bool create_warp(Device& device, const Grid& g, Device::Texture& out, std::wstring& error, Place place = Place::Vram) {
+	return device.create_texture(static_cast<UINT>(g.smoke_x), static_cast<UINT>(g.smoke_y), DXGI_FORMAT_R32G32B32A32_FLOAT, out, error, place);
+}
 
 } // namespace
 
 bool FluidState::create(Device& device, const Grid& grid, std::wstring& error, Place place) {
+	if (grid.map)
+		return create_velocity(device, grid, velocity, error, place) && create_warp(device, grid, warp, error, place);
 	return create_velocity(device, grid, velocity, error, place) && create_heat(device, grid, heat, error, place) && create_smoke(device, grid, smoke, error, place) &&
 		   (!grid.tint || create_smoke(device, grid, tint, error, place));
 }
 
 void FluidState::copy_from(Device& device, const FluidState& other) const {
-	device.context()->CopyResource(velocity.texture.Get(), other.velocity.texture.Get());
-	device.context()->CopyResource(heat.texture.Get(), other.heat.texture.Get());
-	device.context()->CopyResource(smoke.texture.Get(), other.smoke.texture.Get());
-	if (tint.texture) device.context()->CopyResource(tint.texture.Get(), other.tint.texture.Get());
+	for (const auto part : { &FluidState::velocity, &FluidState::heat, &FluidState::smoke, &FluidState::tint, &FluidState::warp })
+		if ((this->*part).texture) device.context()->CopyResource((this->*part).texture.Get(), (other.*part).texture.Get());
 }
 
 size_t FluidState::bytes(const Grid& g) {
 	const auto area = [](int w, int h) { return static_cast<size_t>(w) * static_cast<size_t>(h); };
+	if (g.map) return area(g.nx + 1, g.ny + 1) * 8 + area(g.smoke_x, g.smoke_y) * 16;
 	return area(g.nx + 1, g.ny + 1) * 8 + area(g.nx, g.ny) * 4 + area(g.smoke_x, g.smoke_y) * (g.tint ? 16 : 8);
 }
 
 void FluidState::clear(Device& device, const std::array<float, 2>& wind) const {
 	const float zero[4] = {}, flow[4] = { wind[0], wind[1] };
 	device.context()->ClearUnorderedAccessViewFloat(velocity.uav.Get(), flow);
-	device.context()->ClearUnorderedAccessViewFloat(heat.uav.Get(), zero);
-	device.context()->ClearUnorderedAccessViewFloat(smoke.uav.Get(), zero);
-	if (tint.uav) device.context()->ClearUnorderedAccessViewFloat(tint.uav.Get(), zero);
+	for (const Device::Texture* const t : { &heat, &smoke, &tint, &warp })
+		if (t->uav) device.context()->ClearUnorderedAccessViewFloat(t->uav.Get(), zero);
 }
 
 std::shared_ptr<Solver> Solver::share(Device& device, const Grid& grid, std::wstring& error) {
@@ -116,9 +125,14 @@ bool Solver::prepare(Device& device, const Grid& grid, std::wstring& error) {
 	device_ = device.device();
 	for (auto& t : velocity_)
 		if (!create_velocity(device, grid, t, error)) return false;
-	for (auto& t : heat_)
-		if (!create_heat(device, grid, t, error)) return false;
-	if (!create_velocity(device, grid, eddies_, error) || !create_smoke(device, grid, smoke_, error) || (grid.tint && !create_smoke(device, grid, tint_, error)) || (grid.solid && !create_velocity(device, grid, spread_, error))) return false;
+	if (!create_velocity(device, grid, eddies_, error) || (grid.solid && !create_velocity(device, grid, spread_, error))) return false;
+	if (grid.map) {
+		if (!create_warp(device, grid, warp_, error) || !device.create_texture(static_cast<UINT>(grid.nx), static_cast<UINT>(grid.ny), DXGI_FORMAT_R16_FLOAT, cover_, error)) return false;
+	} else {
+		for (auto& t : heat_)
+			if (!create_heat(device, grid, t, error)) return false;
+		if (!create_smoke(device, grid, smoke_, error) || (grid.tint && !create_smoke(device, grid, tint_, error))) return false;
+	}
 	for (size_t i = 0; grid.fine && i < (grid.solid ? 2 : 1); i++)
 		if (!create_velocity(device, grid, turned_[i], error)) return false;
 	if (!multigrid_.prepare(device, grid, error)) return false;
@@ -126,16 +140,18 @@ bool Solver::prepare(Device& device, const Grid& grid, std::wstring& error) {
 #define F2D_MAKE(name, out) device.create_compute(name, sizeof(name), out, error)
 	// 障害物があるときは、障害物を見る方を使う
 #define F2D_MAKE_EITHER(name, out) (grid.solid ? F2D_MAKE(g_##name##_solid_cs, out) : F2D_MAKE(g_##name##_cs, out))
-	return F2D_MAKE(g_emit_cs, emit_) && F2D_MAKE(g_eddy_cs, eddy_) && F2D_MAKE(g_gentle_cs, gentle_) && F2D_MAKE(g_gentle_across_cs, gentle_across_) && F2D_MAKE(g_blur_flow_cs, blur_flow_) && F2D_MAKE_EITHER(blur, blur_) && (!grid.solid || (F2D_MAKE(g_solid_open_cs, open_) && F2D_MAKE(g_solid_flow_cs, flow_))) && F2D_MAKE_EITHER(force, force_) && F2D_MAKE_EITHER(divergence, divergence_) &&
-		   F2D_MAKE_EITHER(project, project_) && (grid.fine ? F2D_MAKE_EITHER(advect_velocity_fine, advect_velocity_) && F2D_MAKE_EITHER(project_fine, project_turned_) : F2D_MAKE_EITHER(advect_velocity, advect_velocity_) && F2D_MAKE_EITHER(correct_velocity, correct_velocity_)) &&
-		   F2D_MAKE_EITHER(advect_heat, advect_heat_) && F2D_MAKE_EITHER(correct_heat, correct_heat_) &&
+	const bool common = F2D_MAKE(g_eddy_cs, eddy_) && F2D_MAKE(g_gentle_cs, gentle_) && F2D_MAKE(g_gentle_across_cs, gentle_across_) && F2D_MAKE(g_blur_flow_cs, blur_flow_) && (!grid.solid || (F2D_MAKE(g_solid_open_cs, open_) && F2D_MAKE(g_solid_flow_cs, flow_))) && F2D_MAKE_EITHER(divergence, divergence_) &&
+						F2D_MAKE_EITHER(project, project_) && (grid.fine ? F2D_MAKE_EITHER(advect_velocity_fine, advect_velocity_) && F2D_MAKE_EITHER(project_fine, project_turned_) : F2D_MAKE_EITHER(advect_velocity, advect_velocity_) && F2D_MAKE_EITHER(correct_velocity, correct_velocity_));
+	if (!common) return false;
+	if (grid.map) return F2D_MAKE_EITHER(force_map, force_) && F2D_MAKE_EITHER(advect_warp, advect_warp_) && F2D_MAKE(g_cover_cs, cover_shader_);
+	return F2D_MAKE(g_emit_cs, emit_) && F2D_MAKE_EITHER(force, force_) && F2D_MAKE_EITHER(blur, blur_) && F2D_MAKE_EITHER(advect_heat, advect_heat_) && F2D_MAKE_EITHER(correct_heat, correct_heat_) &&
 		   (grid.tint ? F2D_MAKE_EITHER(advect_tint, advect_smoke_) : F2D_MAKE_EITHER(advect_smoke, advect_smoke_));
 #undef F2D_MAKE_EITHER
 #undef F2D_MAKE
 }
 
 bool Solver::use(Device& device, const SimSetup& setup, const FrameParams& p, int frame, Pictures* pictures, std::wstring& error) {
-	Used asked{ setup, p, frame, {}, {} };
+	Used asked{ setup, p, frame, {}, {}, 0 };
 	std::array<const Pictures::Picture*, kMaxSources> found{};
 	for (size_t k = 0; k < kMaxSources; k++) {
 		const SourceParams& s = p.sources[k];
@@ -150,6 +166,8 @@ bool Solver::use(Device& device, const SimSetup& setup, const FrameParams& p, in
 		outlines[k] = pictures->find(device, o.picture);
 		if (outlines[k]) asked.shapes[k] = o.picture;
 	}
+	const Pictures::Picture* const cloth = grid_.map && p.sheet.picture && pictures ? pictures->find(device, p.sheet.picture) : nullptr;
+	if (cloth) asked.sheet = p.sheet.picture;
 	if (used_ == asked) return true;
 	used_.reset();
 	FrameParams moving = p;	 // 止まっていても、確認表示の圧力は、いつもの速さで求める
@@ -186,7 +204,7 @@ bool Solver::use(Device& device, const SimSetup& setup, const FrameParams& p, in
 	c.smoke_keep = f(keep_ratio(p.fade, stepping_.dt));
 	c.flow_keep = f(keep_ratio(p.damping, stepping_.dt));
 	if (!constants(c, step_constants_)) return false;
-	stirred_ = p.swirl > 0.0 || p.turbulence > 0.0;
+	stirred_ = p.swirl > 0.0 || p.turbulence > 0.0 || p.sheet.flow > 0.0f;
 	// 粘りは1回ごとに、煙と熱の広がりは1フレームに1度だけ効かせる
 	const auto widen = [&](double strength, double time, double x, double y, std::array<ComPtr<ID3D11Buffer>, 2>& out) {
 		out = {};
@@ -202,6 +220,14 @@ bool Solver::use(Device& device, const SimSetup& setup, const FrameParams& p, in
 		const Stamp::Size& size = stamps_[k].size();
 		layers[k] = { size.width, size.height, size.half_x, size.half_y, found[k]->channel == Channel::Color };
 	}
+	std::array<float, 2> cloth_half{};
+	if (cloth) {
+		// 力を掛ける所を決めるだけなので、升目の大きさでよい
+		const Pose& pose = p.sheet.pose;
+		if (!stamps_[0].make(device, p.sheet.picture, *cloth, pose.scale_x, pose.scale_y, grid_.cell * 2.0, grid_.cell, error)) return false;
+		cloth_half = { stamps_[0].size().half_x, stamps_[0].size().half_y };
+	}
+	sheet_moves_ = p.sheet.pose != p.sheet.from;
 	ShapeSizes shapes;
 	for (size_t k = 0; k < kMaxObstacles; k++) {
 		if (!outlines[k]) continue;
@@ -214,6 +240,7 @@ bool Solver::use(Device& device, const SimSetup& setup, const FrameParams& p, in
 		Step& step = steps_[static_cast<size_t>(i)];
 		const Emitters emitters = make_emitters(setup, grid_, moving, frame, i, layers);
 		if (!constants(emitters, step.source_constants) || !constants(make_motion(setup, grid_, moving, frame, i), step.motion_constants)) return false;
+		if (grid_.map && !constants(make_sheet(setup, p, frame, i, cloth_half), step.sheet_constants)) return false;
 		step.solids = make_solids(setup, grid_, moving, i, shapes);
 		const struct {	// solids.hlsli の Solids と同じ並び
 			Solids solids;
@@ -232,6 +259,8 @@ void Solver::add_things(Dispatch& pass, const Step& step) const {
 	pass.constants[2] = pass.constants[2] ? pass.constants[2] : step.motion_constants.Get();
 	for (size_t k = 0; used_ && k < kMaxSources; k++)
 		if (used_->pictures[k]) pass.pictures[k] = stamps_[k].view();
+	pass.constants[4] = step.sheet_constants.Get();
+	if (used_ && used_->sheet) pass.pictures[0] = stamps_[0].view();
 	if (!grid_.solid) return;
 	pass.constants[3] = step.solid_constants.Get();
 	pass.inputs[3] = multigrid_.open().srv.Get();
@@ -288,7 +317,7 @@ void Solver::blur(Device& device, const ComPtr<ID3D11ComputeShader>& shader, con
 void Solver::add_forces(Device& device, const Device::Texture& velocity, const Device::Texture& heat, const Device::Texture& smoke, const Step& step) {
 	open_faces(device, step);
 	if (stirred_) dispatch(device, eddy_, step, { velocity.srv.Get() }, eddies_);
-	dispatch(device, emit_, step, { heat.srv.Get(), velocity.srv.Get() }, heat_[0]);
+	if (!grid_.map) dispatch(device, emit_, step, { heat.srv.Get(), velocity.srv.Get() }, heat_[0]);
 	dispatch(device, force_, step, { velocity.srv.Get(), heat_[0].srv.Get(), smoke.srv.Get() }, velocity_[0], nullptr, &eddies_);
 	if (thicken_[0]) blur(device, blur_flow_, thicken_, step, velocity_[0], velocity_[1], velocity_[0]);
 }
@@ -298,22 +327,80 @@ void Solver::solve_pressure(Device& device, const Step& step) {
 	multigrid_.solve(device);
 }
 
+// 升目ごとの、絵の濃さを求める
+void Solver::make_cover(Device& device, const Step& step, const Device::Texture& warp) {
+	dispatch(device, cover_shader_, step, { nullptr, warp.srv.Get() }, cover_);
+}
+
+void Solver::add_forces(Device& device, const FluidState& state) {
+	if (grid_.map) make_cover(device, steps_.back(), state.warp);
+	add_forces(device, state.velocity, state.heat, grid_.map ? cover_ : state.smoke, steps_.back());
+}
+
 const Device::Texture& Solver::next_pressure(Device& device, const FluidState& state) {
-	add_forces(device, state.velocity, state.heat, state.smoke, steps_.back());
+	add_forces(device, state);
 	solve_pressure(device, steps_.back());
 	return multigrid_.pressure();
 }
 
 const Device::Texture& Solver::forced(Device& device, const FluidState& state) {
-	add_forces(device, state.velocity, state.heat, state.smoke, steps_.back());
+	add_forces(device, state);
 	return velocity_[0];
 }
 
-void Solver::step_frame(Device& device, const FluidState& from, const FluidState& to) {
+// eddies_ は、なめらかにした流速
+void Solver::carry(Device& device, const ComPtr<ID3D11ComputeShader>& shader, const Step& step, std::array<ID3D11ShaderResourceView*, 2> inputs, const Device::Texture& out, const Device::Texture* out2) const {
+	dispatch(device, shader, step, { flow().srv.Get(), inputs[0], inputs[1] }, out, out2, &eddies_);
+}
+
+// velocity と out は同じ物でもよい。終わると、flow() がわき出しのない流れ、eddies_ がそれをなめらかにした物になる
+void Solver::move_flow(Device& device, const Step& step, int left, const Device::Texture& velocity, const Device::Texture& heat, const Device::Texture& smoke, const Device::Texture& out) {
 	const auto& [forced, projected] = velocity_;
+	const auto& velocity_moved = forced;  // 力を足した流速は、圧力を引いたら要らない
+	const auto pass = [&](const ComPtr<ID3D11ComputeShader>& shader, const Device::Texture& to, const auto&... in) { dispatch(device, shader, step, { in.srv.Get()... }, to); };
+	add_forces(device, velocity, heat, smoke, step);
+	solve_pressure(device, step);
+	// 「高品質」（advection-reflection）：2回で1組。圧力は、流れを消すわき出しと一緒に、渦の勢いも少し削る。1組の2回目では、
+	// 圧力が変えた分を2倍にして引いた流速を流し、1回目で削れた分を戻す
+	const bool turn = grid_.fine && left % 2 == 1;
+	if (turn) dispatch(device, project_turned_, step, { forced.srv.Get(), multigrid_.pressure().srv.Get() }, projected, &turned_[0]);
+	else pass(project_, projected, forced, multigrid_.pressure());
+	if (grid_.solid) pass(flow_, spread_, projected);
+	pass(gentle_across_, velocity_[0], flow());	 // 力を足した流速は、もう要らない
+	pass(gentle_, eddies_, velocity_[0]);
+	if (grid_.fine) {
+		if (turn && grid_.solid) pass(flow_, turned_[1], turned_[0]);
+		carry(device, advect_velocity_, step, { (turn ? turned_[grid_.solid ? 1 : 0] : flow()).srv.Get() }, out);
+	} else {
+		carry(device, advect_velocity_, step, {}, velocity_moved);
+		carry(device, correct_velocity_, step, { velocity_moved.srv.Get() }, out);
+	}
+}
+
+// 「流体化」：流れを進めて、絵の曲がり方を、流れに乗せる
+void Solver::step_map(Device& device, const FluidState& from, const FluidState& to) {
+	if (still_ && !sheet_moves_) {
+		to.copy_from(device, from);
+		return;
+	}
+	if (still_) device.context()->CopyResource(to.velocity.texture.Get(), from.velocity.texture.Get());
+	const Device::Texture *velocity = &from.velocity, *warp = &from.warp;
+	for (int left = stepping_.substeps; left > 0; left--) {
+		const Step& step = steps_[static_cast<size_t>(stepping_.substeps - left)];
+		if (!still_) {
+			make_cover(device, step, *warp);
+			move_flow(device, step, left, *velocity, {}, cover_, to.velocity);
+			velocity = &to.velocity;
+		}
+		const Device::Texture& moved = left % 2 == 1 ? to.warp : warp_;	 // 交互に書き、最後を to にする
+		carry(device, advect_warp_, step, { warp->srv.Get() }, moved);
+		warp = &moved;
+	}
+}
+
+void Solver::step_frame(Device& device, const FluidState& from, const FluidState& to) {
+	if (grid_.map) return step_map(device, from, to);
 	const auto& [heat, heat_moved] = heat_;
-	const auto& flow = grid_.solid ? spread_ : projected;  // わき出しのない流れ
-	const auto& velocity_moved = forced;	 // 力を足した流速は、圧力を引いたら要らない
 	const Device::Texture *velocity = &from.velocity, *heat_before = &from.heat, *smoke = &from.smoke, *tint = &from.tint;
 	if (still_) {
 		to.copy_from(device, from);
@@ -333,33 +420,14 @@ void Solver::step_frame(Device& device, const FluidState& from, const FluidState
 	}
 	for (int left = stepping_.substeps; left > 0; left--) {	 // 残りの回数
 		const Step& step = steps_[static_cast<size_t>(stepping_.substeps - left)];
-		const auto pass = [&](const ComPtr<ID3D11ComputeShader>& shader, const Device::Texture& out, const auto&... in) { dispatch(device, shader, step, { in.srv.Get()... }, out); };
-		// 流す計算。eddies_ は、なめらかにした流速
-		const auto carry = [&](const ComPtr<ID3D11ComputeShader>& shader, const Device::Texture& out, const auto&... in) { dispatch(device, shader, step, { in.srv.Get()... }, out, nullptr, &eddies_); };
-		add_forces(device, *velocity, *heat_before, *smoke, step);
+		move_flow(device, step, left, *velocity, *heat_before, *smoke, to.velocity);
 		velocity = &to.velocity;
 		heat_before = &to.heat;
-		solve_pressure(device, step);
-		// 「高品質」（advection-reflection）：2回で1組。圧力は、流れを消すわき出しと一緒に、渦の勢いも少し削る。1組の2回目では、
-		// 圧力が変えた分を2倍にして引いた流速を流し、1回目で削れた分を戻す
-		const bool turn = grid_.fine && left % 2 == 1;
-		if (turn) dispatch(device, project_turned_, step, { forced.srv.Get(), multigrid_.pressure().srv.Get() }, projected, &turned_[0]);
-		else pass(project_, projected, forced, multigrid_.pressure());
-		if (grid_.solid) pass(flow_, spread_, projected);
-		pass(gentle_across_, velocity_[0], flow);  // 力を足した流速は、もう要らない
-		pass(gentle_, eddies_, velocity_[0]);
-		if (grid_.fine) {
-			if (turn && grid_.solid) pass(flow_, turned_[1], turned_[0]);
-			carry(advect_velocity_, to.velocity, flow, turn ? turned_[grid_.solid ? 1 : 0] : flow);
-		} else {
-			carry(advect_velocity_, velocity_moved, flow);
-			carry(correct_velocity_, to.velocity, flow, velocity_moved);
-		}
-		carry(advect_heat_, heat_moved, flow, heat);
-		carry(correct_heat_, to.heat, flow, heat, heat_moved);
+		carry(device, advect_heat_, step, { heat.srv.Get() }, heat_moved);
+		carry(device, correct_heat_, step, { heat.srv.Get(), heat_moved.srv.Get() }, to.heat);
 		const Device::Texture& smoke_moved = left % 2 == 1 ? to.smoke : smoke_;	 // 交互に書き、最後を to にする
 		const Device::Texture& tint_moved = left % 2 == 1 ? to.tint : tint_;
-		dispatch(device, advect_smoke_, step, { flow.srv.Get(), smoke->srv.Get(), tint->srv.Get() }, smoke_moved, &tint_moved, &eddies_);
+		carry(device, advect_smoke_, step, { smoke->srv.Get(), tint->srv.Get() }, smoke_moved, &tint_moved);
 		smoke = &smoke_moved;
 		tint = &tint_moved;
 	}

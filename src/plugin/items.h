@@ -159,4 +159,15 @@ const FluidizeItems& fluidize();
 const ItemSet& fluid_set();
 const ItemSet& fluidize_set();
 
+// 2つの効果のどちらでも使う物が読む項目
+struct EffectItems {
+	LPCWSTR name;				 // 効果の名前
+	const CommonItems& common;
+	const FILTER_ITEM_SELECT* view;
+	const FluidItems* fluid;		// 「流体」でなければ nullptr
+	const FluidizeItems* fluidize;	// 「流体化」でなければ nullptr
+};
+const EffectItems& fluid_effect();
+const EffectItems& fluidize_effect();
+
 } // namespace f2d::ui

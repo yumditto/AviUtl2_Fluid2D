@@ -24,10 +24,11 @@ struct FluidState {
 	Device::Texture heat;	   // 16bit×2、nx×ny。熱と燃料
 	Device::Texture smoke;	   // 16bit×4、smoke_x×smoke_y。発生源1〜4の煙の量
 	Device::Texture tint;	   // 16bit×4、煙と同じ大きさ。絵の色を使う発生源の、色×量の合計（grid.tint のときだけ）
+	Device::Texture warp;	   // 「流体化」（grid.map）で、熱・煙・色の代わりに持つ、絵の曲がり方（sheet.hlsli）。32bit×4、smoke_x×smoke_y
 
-	explicit operator bool() const { return smoke.texture != nullptr; }
+	explicit operator bool() const { return velocity.texture != nullptr; }
 	bool create(Device& device, const Grid& grid, std::wstring& error, Device::Place place = Device::Place::Vram);
-	void clear(Device& device, const std::array<float, 2>& wind = {}) const;  // 煙も熱もなく、風だけが吹いている状態
+	void clear(Device& device, const std::array<float, 2>& wind = {}) const;  // 煙も熱もなく（「流体化」では、絵が曲がっていなくて）、風だけが吹いている状態
 	void copy_from(Device& device, const FluidState& other) const;
 	static size_t bytes(const Grid& grid);	// 1フレーム分の大きさ
 };
@@ -62,7 +63,7 @@ public:
 private:
 	// 1フレームの中の、1回分の発生源と障害物
 	struct Step {
-		ComPtr<ID3D11Buffer> source_constants, solid_constants, motion_constants;
+		ComPtr<ID3D11Buffer> source_constants, solid_constants, motion_constants, sheet_constants;
 		Solids solids;
 	};
 	bool prepare(Device& device, const Grid& grid, std::wstring& error);
@@ -73,6 +74,14 @@ private:
 	// from を縦と横に広げて to に書く。middle は途中の入れ物
 	void blur(Device& device, const ComPtr<ID3D11ComputeShader>& shader, const std::array<ComPtr<ID3D11Buffer>, 2>& constants, const Step& step, const Device::Texture& from, const Device::Texture& middle, const Device::Texture& to) const;
 	void solve_pressure(Device& device, const Step& step);
+	// state から、力を足した流れを作る
+	void add_forces(Device& device, const FluidState& state);
+	void step_map(Device& device, const FluidState& from, const FluidState& to);
+	void make_cover(Device& device, const Step& step, const Device::Texture& warp);
+	// 1回分の、力、圧力、流速の移動。left は残りの回数。heat_moves は、熱も流すか
+	void move_flow(Device& device, const Step& step, int left, const Device::Texture& velocity, const Device::Texture& heat, const Device::Texture& smoke, const Device::Texture& out);
+	// shader に、流速と、なめらかにした流速を渡して、何かを流す
+	void carry(Device& device, const ComPtr<ID3D11ComputeShader>& shader, const Step& step, std::array<ID3D11ShaderResourceView*, 2> inputs, const Device::Texture& out, const Device::Texture* out2 = nullptr) const;
 	// out の全部の画素を計算する
 	void dispatch(Device& device, const ComPtr<ID3D11ComputeShader>& shader, const Step& step, std::array<ID3D11ShaderResourceView*, 3> inputs, const Device::Texture& out,
 				  const Device::Texture* out2 = nullptr, const Device::Texture* eddies = nullptr) const;
@@ -81,6 +90,7 @@ private:
 	Grid grid_;
 	Stepping stepping_;
 	bool still_ = false;	 // 「速さ」が0で、前のフレームのまま止まっているか
+	bool sheet_moves_ = false;	// 「流体化」した絵が、前のフレームから動いたか
 	bool stirred_ = false;	 // 渦か乱れがあるか
 	struct Used {
 		SimSetup setup;
@@ -88,12 +98,14 @@ private:
 		int frame;
 		std::array<uint64_t, kMaxSources> pictures;	 // 使えた絵
 		std::array<uint64_t, kMaxObstacles> shapes;
+		uint64_t sheet;
 		bool operator==(const Used&) const = default;
 	};
 	std::optional<Used> used_;	// 今の定数を作った値
 	uint64_t values_ = 0;
 	Multigrid multigrid_;
 	Device::Texture velocity_[2], heat_[2], smoke_, tint_;	// 計算の途中
+	Device::Texture warp_, cover_;	// 「流体化」の、計算の途中の曲がり方と、升目ごとの絵の濃さ
 	Device::Texture spread_;  // 障害物の中まで広げた流れ（障害物があるときだけ）
 	Device::Texture turned_[2];	 // 「高品質」で、圧力が変えた分を2倍にして引いた流速と、それを障害物の中まで広げた物
 	Device::Texture eddies_;  // 力を足すときは、升目の角ごとの、回る速さと乱流の模様。流すときは、なめらかにした流速
@@ -108,7 +120,7 @@ private:
 	ComPtr<ID3D11Buffer> step_constants_;
 	std::array<ComPtr<ID3D11Buffer>, 2> thicken_, spread_smoke_, spread_heat_;	// 粘りと、煙・熱の広がり（横と縦）。なければ空
 	std::vector<Step> steps_;
-	ComPtr<ID3D11ComputeShader> open_, flow_, emit_, force_, divergence_, project_, project_turned_, advect_velocity_, correct_velocity_, advect_heat_, correct_heat_, advect_smoke_, eddy_, gentle_, gentle_across_, blur_, blur_flow_;
+	ComPtr<ID3D11ComputeShader> open_, flow_, emit_, force_, divergence_, project_, project_turned_, advect_velocity_, correct_velocity_, advect_heat_, correct_heat_, advect_smoke_, advect_warp_, cover_shader_, eddy_, gentle_, gentle_across_, blur_, blur_flow_;
 };
 
 } // namespace f2d::sim

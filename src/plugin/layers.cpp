@@ -46,7 +46,8 @@ uint64_t next_copy() {
 	return ++last;
 }
 
-// エフェクトの種類。設定の文字列と、並び順が合わなければ空
+} // namespace
+
 std::vector<EffectKind> read_kinds(EDIT_SECTION& edit, OBJECT_HANDLE object, const Alias& alias) {
 	std::vector<EffectKind> kinds;
 	for (size_t i = 0; i < alias.effects.size(); i++) {
@@ -63,8 +64,6 @@ std::vector<EffectKind> read_kinds(EDIT_SECTION& edit, OBJECT_HANDLE object, con
 	}
 	return kinds;
 }
-
-} // namespace
 
 double Layers::Body::shrink(int frame, const Use& use) const {
 	const Pose& pose = poses[static_cast<size_t>(std::clamp(frame - first, 0, static_cast<int>(poses.size()) - 1))];
@@ -449,6 +448,7 @@ void Layers::take_now(FILTER_PROC_VIDEO& video, int number, Layer& layer) {
 void Layers::collect() {
 	for (const auto& answer : pictures.collect(gpu().device)) {
 		if (answer.same) continue;
+		if (answer.id == own_) own_changes_ = true;
 		for (const Use& use : uses_) {
 			const auto layer = layers_.find(use.layer);
 			if (layer == layers_.end()) continue;
@@ -502,6 +502,27 @@ void Layers::read(FILTER_PROC_VIDEO& video, const std::vector<Use>& uses, bool s
 	}
 	video.release_image_resource(kReal);
 	video.release_image_resource(kRemade);
+}
+
+bool Layers::keep_own(uint64_t id, ID3D11Texture2D* image) {
+	const std::lock_guard lock(gpu().mutex);
+	const sim::StateScope scope(gpu().device);
+	collect();
+	if (own_ != id) {
+		if (own_) pictures.erase(own_);
+		own_ = id;
+		own_changes_ = false;
+	}
+	if (own_changes_) return false;
+	if (pictures.keep(id)) {
+		pictures.compare(gpu().device, id, image);
+		return true;
+	}
+	std::wstring error;
+	// 力を掛ける所を決めるだけなので、大きさは半分でよい。1枚で全部のフレームに使うので、最後まで残す
+	if (pictures.add(gpu().device, id, image, Channel::Alpha, 2.0, std::numeric_limits<int>::max(), error)) return true;
+	log::error(L"「流体化」を掛けた絵の形を残せない：%ls", error.c_str());
+	return false;
 }
 
 void Layers::fill(std::vector<FrameParams>& frames) const {

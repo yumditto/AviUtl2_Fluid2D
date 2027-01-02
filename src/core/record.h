@@ -19,6 +19,9 @@ struct Record {
 	void link_motion();
 	// 後ろの同じ値を省く
 	void shorten();
+
+private:
+	void link_sheet();
 };
 
 // このフレームでは効かない値を、初期値にそろえる（変えても計算し直さないように）。first は、始まりのフレームか

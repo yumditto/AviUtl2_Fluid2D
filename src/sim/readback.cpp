@@ -15,6 +15,7 @@ bool read_texture(Device& device, ID3D11Texture2D* texture, Pixels& out, std::ws
 	switch (d.Format) {
 	case DXGI_FORMAT_R32_FLOAT: channels = 1; break;
 	case DXGI_FORMAT_R32G32_FLOAT: channels = 2; break;
+	case DXGI_FORMAT_R32G32B32A32_FLOAT: channels = 4; break;
 	case DXGI_FORMAT_R16G16_FLOAT: channels = 2, half = true; break;
 	case DXGI_FORMAT_R16G16B16A16_FLOAT: channels = 4, half = true; break;
 	default: error = L"読み戻しに対応していない形式"; return false;

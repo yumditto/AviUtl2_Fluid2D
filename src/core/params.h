@@ -30,6 +30,8 @@ struct SimSetup {
 	bool tint = false;				  // 絵の色を使う発生源があるか（煙の色の画像を、状態に足す）
 	bool solid = false;				  // 障害物があるか（どれかのフレームにあれば true）
 	bool fine = false;				  // 「計算の質」が「高品質」か
+	bool map = false;				  // 「流体化」か（煙の代わりに、絵の曲がり方を持つ。core/sheet.h）
+	int begin = 0;					  // 「流体化」で、絵が動き始めるフレーム。これより前は、元の絵のまま
 
 	bool operator==(const SimSetup&) const = default;
 };
@@ -98,6 +100,24 @@ struct ForceParams {
 	bool operator==(const ForceParams&) const = default;
 };
 
+// 絵の置き方。真ん中の位置、拡大率（1 = 等倍。マイナスは裏返し）、角度
+struct Pose {
+	float x = 0.0f, y = 0.0f, scale_x = 1.0f, scale_y = 1.0f, angle = 0.0f;
+
+	bool operator==(const Pose&) const = default;
+};
+// 「流体化」を掛けた絵
+struct SheetParams {
+	uint64_t picture = 0;  // 絵の形の番号（sim/pictures.h）。0なら、画面全体に絵があるとみなす
+	Pose pose;
+	float melt = 0.0f, flow = 0.0f;	 // 溶ける強さと、流れる強さ（1 = 100%）
+	// 前のフレームからのつながり（link_motion が入れる）
+	Pose from;			// 前のフレームの pose
+	bool leap = false;	// 前のフレームから飛び移ったか
+
+	bool operator==(const SheetParams&) const = default;
+};
+
 // フレームごとに変わってよい値（移動や中間点を付けられる項目）
 struct FrameParams {
 	double speed = 1.0;		// 速さ（1 = 100%）。0なら止まる
@@ -116,6 +136,7 @@ struct FrameParams {
 	std::array<SourceParams, kMaxSources> sources = { SourceParams{ SourceKind::Point } };
 	std::array<ObstacleParams, kMaxObstacles> obstacles;
 	std::array<ForceParams, kMaxForces> forces;
+	SheetParams sheet;	// 「流体化」だけ
 	// 前のフレームからのつながり（link_motion が入れる）
 	double clock = 0.0;		 // 流れの時計が、このフレームの終わりに、始まりからの時間よりどれだけ進んでいるか（秒）。「速さ」が100%なら0
 	double turb_clock = 0.0;  // 乱流の模様の時計も同じ。「変化」も100%なら0

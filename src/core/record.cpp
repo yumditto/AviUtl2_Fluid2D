@@ -46,9 +46,9 @@ void settle(FrameParams& p, bool first) {
 	const FrameParams initial;
 	// 始まる前の計算は、いつも100%の速さで進める。「速さ」を変えても始まりの絵は同じで、0なら、その絵のまま止まる
 	if (first) p.speed = initial.speed;
-	if (p.buoyancy == 0.0 && p.weight == 0.0) p.up = initial.up;
+	if (p.buoyancy == 0.0 && p.weight == 0.0 && p.sheet.melt == 0.0f) p.up = initial.up;
 	if (p.wind == 0.0) p.wind_direction = initial.wind_direction;
-	if (p.turbulence == 0.0) {
+	if (p.turbulence == 0.0 && p.sheet.flow == 0.0f) {
 		p.turb_size = initial.turb_size;
 		p.turb_change = initial.turb_change;
 		p.turb_detail = initial.turb_detail;
@@ -62,7 +62,7 @@ void settle(FrameParams& p, bool first) {
 	}
 }
 
-bool drifts(const FrameParams& p) { return p.speed != 1.0 || (p.turbulence != 0.0 && p.turb_change != 1.0); }
+bool drifts(const FrameParams& p) { return p.speed != 1.0 || ((p.turbulence != 0.0 || p.sheet.flow != 0.0f) && p.turb_change != 1.0); }
 
 const FrameParams& Record::at(int frame) const {
 	return frames[static_cast<size_t>(std::clamp(frame, 0, static_cast<int>(frames.size()) - 1))];
@@ -87,6 +87,7 @@ void Record::link_motion() {
 		each(&FrameParams::obstacles, k, [](const O& o) { return std::array{ o.width, o.height }; }, [](O& o, const auto& m) { o.dwidth = m[0], o.dheight = m[1]; });
 		each(&FrameParams::obstacles, k, [](const O& o) { return std::array{ o.angle }; }, [](O& o, const auto& m) { o.dangle = m[0]; });
 	}
+	if (setup.map) link_sheet();
 	const double time = make_stepping(setup).frame_time;
 	double clock = 0.0, turb_clock = 0.0;
 	for (int i = 0; i < count; i++) {
@@ -97,11 +98,30 @@ void Record::link_motion() {
 			turb_clock += (p.speed * p.turb_change - 1.0) * time;
 		}
 		p.clock = clock;
-		p.turb_clock = p.turbulence != 0.0 ? turb_clock : 0.0;
+		p.turb_clock = p.turbulence != 0.0 || p.sheet.flow != 0.0f ? turb_clock : 0.0;
 		const auto now = wind_of(p), before = i > 0 ? wind_of(frames[static_cast<size_t>(i) - 1]) : now;
 		p.gust_x = now[0] - before[0];
 		p.gust_y = now[1] - before[1];
 	}
+}
+
+// 「流体化」した絵の、前のフレームの置き方を入れる
+void Record::link_sheet() {
+	const int count = static_cast<int>(frames.size());
+	const auto sheet = [&](int i) -> SheetParams& { return frames[static_cast<size_t>(i)].sheet; };
+	for (int i = 0; i < count; i++) {
+		sheet(i).from = sheet(std::max(i - 1, 0)).pose;
+		sheet(i).leap = false;
+	}
+	// 位置、大きさ、角度のどれかが飛び移ったら、全部が飛び移ったとみなす
+	const auto check = [&](const auto& get) {
+		link(count, [](int) { return true; }, [&](int i) { return get(sheet(i).pose); }, [&](int i, const auto& move) {
+			if (i > 0 && move == decltype(get(Pose{})){} && get(sheet(i).pose) != get(sheet(i).from)) sheet(i).leap = true;
+		});
+	};
+	check([](const Pose& p) { return std::array{ p.x, p.y }; });
+	check([](const Pose& p) { return std::array{ p.scale_x, p.scale_y }; });
+	check([](const Pose& p) { return std::array{ p.angle }; });
 }
 
 void Record::shorten() {

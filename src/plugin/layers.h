@@ -37,6 +37,9 @@ public:
 	// from の絵がなく、どうしても作れないときは false
 	bool prepare(FILTER_PROC_VIDEO& video, const Record& record, int from, int last);
 
+	// 「流体化」を掛けた、変わらないはずの絵を、id の番号で残す。もうあれば、今の絵と見比べる。見比べて違っていたら false
+	bool keep_own(uint64_t id, ID3D11Texture2D* image);
+
 	// 記録した絵。gpu().mutex を持って使う
 	sim::Pictures pictures;
 
@@ -104,6 +107,11 @@ private:
 	Now now_;
 	long long revision_ = 0;
 	bool saving_ = false, warned_pose_ = false;
+	uint64_t own_ = 0;			// keep_own の番号
+	bool own_changes_ = false;	// それが、見比べて違っていたか
 };
+
+// エフェクトの種類。設定の文字列と、並び順が合わなければ空
+std::vector<EffectKind> read_kinds(EDIT_SECTION& edit, OBJECT_HANDLE object, const Alias& alias);
 
 } // namespace f2d

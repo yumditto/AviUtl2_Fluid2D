@@ -1,9 +1,10 @@
 #include "history.h"
 
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
-#include "items.h"
+#include "core/stepping.h"
 #include "log.h"
 
 namespace f2d {
@@ -14,16 +15,18 @@ namespace {
 struct Track {
 	const FILTER_ITEM_TRACK* item;
 	double unit;
-	double FrameParams::*value;	 // これか、index 番目の発生源の part か、障害物の side か、力の場の pull に入れる
+	double FrameParams::*value;	 // これか、index 番目の発生源の part か、障害物の side か、力の場の pull か、「流体化」の sheet に入れる
 	size_t index = 0;
 	float SourceParams::*part = nullptr;
 	float ObstacleParams::*side = nullptr;
 	float ForceParams::*pull = nullptr;
+	float SheetParams::*sheet = nullptr;
 
 	void put(FrameParams& p, double v) const {
 		if (part) p.sources[index].*part = static_cast<float>(v / unit);
 		else if (side) p.obstacles[index].*side = static_cast<float>(v / unit);
 		else if (pull) p.forces[index].*pull = static_cast<float>(v / unit);
+		else if (sheet) p.sheet.*sheet = static_cast<float>(v / unit);
 		else p.*value = v / unit;
 	}
 };
@@ -69,19 +72,7 @@ Border border(int choice) { return choice == ui::kBorderWall ? Border::Wall : ch
 
 // 今の選び方で計算に効く項目だけを並べ、選ぶだけの値は base に入れる
 // 使っていない項目（隠れている物）は初期値のままにするので、変えても計算し直さない
-std::vector<Track> used_tracks(FrameParams& base, const OBJECT_INFO& object) {
-	const auto& ui = ui::fluid();
-	using F = FrameParams;
-	std::vector<Track> list = {
-		{ ui.buoyancy, 100.0, &F::buoyancy }, { ui.swirl, 100.0, &F::swirl },				{ ui.turbulence, 100.0, &F::turbulence }, { ui.fade, 1.0, &F::fade },
-		{ ui.speed, 100.0, &F::speed },		  { ui.up_direction, 1.0, &F::up },				{ ui.weight, 100.0, &F::weight },		  { ui.wind, 1.0, &F::wind },
-		{ ui.wind_direction, 1.0, &F::wind_direction }, { ui.viscosity, 100.0, &F::viscosity }, { ui.diffusion, 100.0, &F::diffusion }, { ui.cooling, 1.0, &F::cooling },
-		{ ui.damping, 1.0, &F::damping },	  { ui.turb_size, 1.0, &F::turb_size },			{ ui.turb_change, 100.0, &F::turb_change }, { ui.turb_detail, 1.0, &F::turb_detail },
-		{ ui.turb_seed, 1.0, &F::turb_seed },
-	};
-	base = {};
-	base.sources = {};
-	base.turb_inside = ui.turb_inside->value;
+void use_sources(const ui::FluidItems& ui, std::vector<Track>& list, FrameParams& base, const OBJECT_INFO& object) {
 	for (int k = 0; k < std::min(ui.source_count->value, kMaxSources); k++) {
 		const auto& items = ui.source[k];
 		SourceParams& s = base.sources[static_cast<size_t>(k)];
@@ -120,6 +111,29 @@ std::vector<Track> used_tracks(FrameParams& base, const OBJECT_INFO& object) {
 		add(items.blur, &SourceParams::blur);
 		add(items.noise, &SourceParams::noise, 100.0);
 		add(items.noise_size, &SourceParams::noise_size);
+	}
+}
+
+std::vector<Track> used_tracks(const ui::EffectItems& items_of, FrameParams& base, const OBJECT_INFO& object) {
+	const auto& ui = items_of.common;
+	using F = FrameParams;
+	std::vector<Track> list = {
+		{ ui.up_direction, 1.0, &F::up },		{ ui.weight, 100.0, &F::weight },		{ ui.wind, 1.0, &F::wind },
+		{ ui.wind_direction, 1.0, &F::wind_direction }, { ui.viscosity, 100.0, &F::viscosity }, { ui.diffusion, 100.0, &F::diffusion }, { ui.cooling, 1.0, &F::cooling },
+		{ ui.damping, 1.0, &F::damping },	  { ui.turb_size, 1.0, &F::turb_size },			{ ui.turb_change, 100.0, &F::turb_change }, { ui.turb_detail, 1.0, &F::turb_detail },
+		{ ui.turb_seed, 1.0, &F::turb_seed },
+	};
+	base = {};
+	base.sources = {};
+	base.turb_inside = ui.turb_inside->value;
+	if (const auto* const f = items_of.fluid) {
+		list.insert(list.end(), { { f->buoyancy, 100.0, &F::buoyancy }, { f->swirl, 100.0, &F::swirl }, { f->turbulence, 100.0, &F::turbulence }, { f->fade, 1.0, &F::fade }, { f->speed, 100.0, &F::speed } });
+		use_sources(*f, list, base, object);
+	}
+	if (const auto* const f = items_of.fluidize) {
+		list.insert(list.end(), { { f->swirl, 100.0, &F::swirl }, { f->turbulence, 100.0, &F::turbulence }, { f->fade, 1.0, &F::fade }, { f->speed, 100.0, &F::speed } });
+		const int kind = f->kind->value;
+		if (kind == ui::kMelt || kind == ui::kFlow) list.push_back({ f->strength, 100.0, nullptr, 0, nullptr, nullptr, nullptr, kind == ui::kMelt ? &SheetParams::melt : &SheetParams::flow });
 	}
 	for (int k = 0; k < std::min(ui.obstacle_count->value, kMaxObstacles); k++) {
 		const auto& items = ui.obstacle[k];
@@ -201,8 +215,8 @@ private:
 	int count_;
 };
 
-SimSetup read_setup(const SCENE_INFO& scene, const Reader& reader, bool saving) {
-	const auto& ui = ui::fluid();
+SimSetup read_setup(const ui::EffectItems& items, const SCENE_INFO& scene, const Reader& reader, bool saving) {
+	const auto& ui = items.common;
 	SimSetup s;
 	s.width = scene.width;
 	s.height = scene.height;
@@ -214,7 +228,14 @@ SimSetup read_setup(const SCENE_INFO& scene, const Reader& reader, bool saving) 
 	s.texel = texel_size(ui.color_size->value);
 	s.substeps = ui.substeps->value;
 	s.fine = ui.quality->value == ui::kQualityHigh;
-	if (!reader.value(ui.preroll, 0, s.preroll)) s.preroll = ui.preroll->value;
+	if (items.fluid && !reader.value(items.fluid->preroll, 0, s.preroll)) s.preroll = items.fluid->preroll->value;
+	if (items.fluidize) {
+		double start = 0.0;
+		if (!reader.value(items.fluidize->start, 0, start)) start = items.fluidize->start->value;
+		s.map = true;
+		s.preroll = 0.0;
+		s.begin = std::max(static_cast<int>(std::lround(start / make_stepping(s).frame_time)), 0);
+	}
 	s.borders = { border(ui.border_left->value), border(ui.border_top->value), border(ui.border_right->value), border(ui.border_bottom->value) };
 	return s;
 }
@@ -223,12 +244,12 @@ Channel channel_of(int choice) { return choice == ui::kChannelLuma ? Channel::Lu
 
 } // namespace
 
-std::vector<Layers::Use> used_layers(const FILTER_PROC_VIDEO& video) {
-	const auto& ui = ui::fluid();
+std::vector<Layers::Use> History::used_layers(const FILTER_PROC_VIDEO& video) const {
+	const auto& ui = items_.common;
 	const Reader reader(video);
 	std::vector<Layers::Use> uses;
-	for (int k = 0; k < std::min(ui.source_count->value, kMaxSources); k++) {
-		const auto& items = ui.source[k];
+	for (int k = 0; items_.fluid && k < std::min(items_.fluid->source_count->value, kMaxSources); k++) {
+		const auto& items = items_.fluid->source[k];
 		const int layer = source_layer(items, *video.object);
 		if (layer < 0) continue;
 		// ぼかすなら、粗い絵で足りる（sim/pictures.cpp の Stamp と同じ割合）
@@ -243,16 +264,17 @@ std::vector<Layers::Use> used_layers(const FILTER_PROC_VIDEO& video) {
 	return uses;
 }
 
-std::shared_ptr<const Record> History::read(const FILTER_PROC_VIDEO& video, bool saving, const Layers& layers) {
+std::shared_ptr<const Record> History::read(const FILTER_PROC_VIDEO& video, bool saving, const Layers& layers, const Cloth& cloth) {
 	const std::lock_guard lock(mutex_);
 	const Reader reader(video);
 	const std::vector<Layers::Use> uses = used_layers(video);
-	SimSetup setup = read_setup(*video.scene, reader, saving);
+	SimSetup setup = read_setup(items_, *video.scene, reader, saving);
 	setup.tint = std::any_of(uses.begin(), uses.end(), [](const Layers::Use& u) { return u.channel == Channel::Color; });
 	FrameParams base;
-	const std::vector<Track> tracks = used_tracks(base, *video.object);
+	const std::vector<Track> tracks = used_tracks(items_, base, *video.object);
 	setup.solid = std::any_of(base.obstacles.begin(), base.obstacles.end(), [](const ObstacleParams& o) { return o.kind != ObstacleKind::None; });
 	std::string text = reader.sections() + (base.turb_inside ? "|in" : "|all");
+	if (items_.fluidize) text += "|" + std::to_string(items_.fluidize->kind->value);
 	for (const auto& source : base.sources)
 		text += "|" + std::to_string(static_cast<int>(source.kind)) + "," + std::to_string(static_cast<int>(source.edge)) + "," + std::to_string(static_cast<int>(source.timing));
 	for (const auto& obstacle : base.obstacles) text += "|" + std::to_string(static_cast<int>(obstacle.kind)) + (obstacle.invert ? "!" : "");
@@ -283,7 +305,7 @@ std::shared_ptr<const Record> History::read(const FILTER_PROC_VIDEO& video, bool
 		};
 		bool unchanged = same(video.object->frame);
 		for (int i = 0; i < kSamples && unchanged && !moving.empty(); i++) unchanged = same((reader.count() - 1) * i / (kSamples - 1));
-		if (unchanged) return add_layers(layers, uses, reader.count());
+		if (unchanged) return add_layers(layers, uses, cloth, reader.count());
 	}
 	auto record = std::make_shared<Record>();
 	record->setup = setup;
@@ -296,20 +318,22 @@ std::shared_ptr<const Record> History::read(const FILTER_PROC_VIDEO& video, bool
 	record->shorten();
 	record_ = std::move(record);
 	text_ = std::move(text);
-	return add_layers(layers, uses, reader.count());
+	return add_layers(layers, uses, cloth, reader.count());
 }
 
-std::shared_ptr<const Record> History::add_layers(const Layers& layers, const std::vector<Layers::Use>& uses, int count) {
-	if (uses.empty()) return record_;
-	if (full_ && full_from_ == record_ && revision_ == layers.revision()) return full_;
+std::shared_ptr<const Record> History::add_layers(const Layers& layers, const std::vector<Layers::Use>& uses, const Cloth& cloth, int count) {
+	if (uses.empty() && !items_.fluidize) return record_;
+	if (full_ && full_from_ == record_ && revision_ == layers.revision() && cloth_ == cloth.revision()) return full_;
 	auto record = std::make_shared<Record>(*record_);
 	record->frames.resize(static_cast<size_t>(count), record->frames.back());
 	layers.fill(record->frames);
+	if (items_.fluidize) cloth.fill(record->frames);
 	record->link_motion();
 	record->shorten();
 	full_ = std::move(record);
 	full_from_ = record_;
 	revision_ = layers.revision();
+	cloth_ = cloth.revision();
 	return full_;
 }
 

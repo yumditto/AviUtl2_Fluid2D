@@ -79,6 +79,7 @@ void Fingerprint::add(Device& device, int frame, const FluidState& state, const 
 	device.context()->ClearUnorderedAccessViewUint(sum_view_.Get(), zero);
 	Dispatch pass;
 	pass.inputs = { state.velocity.srv.Get(), state.heat.srv.Get(), state.smoke.srv.Get(), state.tint.srv.Get() };
+	if (state.warp.srv) pass.inputs = { state.velocity.srv.Get(), nullptr, state.warp.srv.Get() };
 	sum(device, state_shader_, pass);
 	if (solver) {
 		Dispatch things;
