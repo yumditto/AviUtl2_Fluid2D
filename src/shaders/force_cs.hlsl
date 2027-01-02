@@ -1,11 +1,13 @@
 // 流れを動かす力（上がる力・重さ・渦・乱流・力の場・風の変わった分）と、発生源の勢いを足す
-// F2D_MAP を付けると「流体化」の物。煙と熱と発生源の代わりに、絵の濃さ（cover_cs）を見て、絵を溶かして落とす
+// F2D_MELT を付けると「流体化」の物で、絵を溶かして落とす。F2D_MAP も付けると、煙と熱と発生源の代わりに、絵の濃さ（cover_cs）を見る
 #include "motion.hlsli"
 #include "sources.hlsli"
 #include "solids.hlsli"
 Texture2D<float2> velocity : register(t0);
-#ifdef F2D_MAP
+#ifdef F2D_MELT
 #include "sheet.hlsli"
+#endif
+#ifdef F2D_MAP
 Texture2D<float> cover : register(t2);
 #else
 Texture2D<float2> heat : register(t1);
@@ -31,13 +33,13 @@ float2 pushed(float2 p, float2 v) {
 	return v;
 }
 
-#ifdef F2D_MAP
+#ifdef F2D_MELT
 // 溶けた絵が落ちる速さ（強さ100%のいちばん速い所を1とする）。落ちる向きに長い筋ごとに、速さが違う
 float drip(float2 p) {
 	static const float kAcross = 75.0, kAlong = 1500.0;	// 筋の太さと長さ（px）
 	const float2 d = p - 0.5 * around_px(), side = float2(-melt_way.y, melt_way.x);
 	const float3 q = float3(dot(d, side) / kAcross, dot(d, melt_way) / kAlong, drip_time * 0.15);
-	const float n = 0.65 * smooth_noise(q, 7001u) + 0.35 * smooth_noise(q * float3(2.3, 1.7, 1.0) + 31.0, 7002u);
+	const float n = 0.65 * smooth_noise(q, 7001u + seed * 2u) + 0.35 * smooth_noise(q * float3(2.3, 1.7, 1.0) + 31.0, 7002u + seed * 2u);
 	const float s = smoothstep(0.25, 0.8, n);
 	return 0.15 + 0.85 * s * s;
 }
@@ -154,7 +156,7 @@ float moved(uint axis, int2 c, float2 p, float2 v) {
 	// 渦と乱流は、いつまでもかき混ぜ続けるので、出口のない画面ではどこまでも速くなる。速いほど強い、ごく弱い抵抗を付ける
 	static const float kGlide = 20000.0;  // 抵抗で3分の1の速さになるまでに進む長さ（px）
 	if (swirl > 0.0 || stir > 0.0) v = wind + (v - wind) / (1.0 + length(v - wind) * dt / kGlide);
-#ifdef F2D_MAP
+#ifdef F2D_MELT
 	v = melted(p, v);
 #endif
 	v = driven(p, v);

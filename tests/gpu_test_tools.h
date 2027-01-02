@@ -81,6 +81,7 @@ struct Saved {
 };
 inline Saved save(Device& device, const Simulation& s) {
 	if (s.state().warp.texture) return { read(device, s.state().velocity).values, {}, read(device, s.state().warp).values };	 // 「流体化」
+	if (!s.state().heat.texture) return { read(device, s.state().velocity).values, read(device, s.state().tint).values, read(device, s.state().smoke).values };	 // 「絵を出し続ける」
 	return { read(device, s.state().velocity).values, read(device, s.state().heat).values, read(device, s.state().smoke).values };
 }
 
@@ -131,6 +132,8 @@ void test_sheet_order_solid(ID3D11Device* d3d);
 void test_sheet_extreme(ID3D11Device* d3d);
 void test_sheet_long(ID3D11Device* d3d);
 void test_sheet_long_full(ID3D11Device* d3d);
+void test_sheet_emit(ID3D11Device* d3d);
+void test_sheet_emit_order(ID3D11Device* d3d);
 
 // gpu_solid_tests.cpp
 void test_solid_pressure(ID3D11Device* d3d);

@@ -88,8 +88,8 @@ uint64_t Layers::Body::picture(int frame, const Use& use) const {
 //----------------------------------------------------------------------
 // 設定と位置
 
-Layers::Pose Layers::read_pose(const FILTER_PROC_VIDEO& video, const Body& body, int frame) {
-	Pose out;
+Pose Layers::read_pose(const FILTER_PROC_VIDEO& video, const Body& body, int frame) {
+	Pose out{ 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };  // 読めなければ、見えない大きさにする
 	OBJECT_IMAGE_PARAM p{};
 	if (!video.get_output_image_param(body.handle, (frame - now_.frame) * now_.seconds, &p, sizeof(p))) {
 		if (!warned_pose_) log::warn(L"別のレイヤーの位置を読めない");
@@ -162,14 +162,35 @@ void Layers::use_record(int number, Body& body, const std::string& why) {
 	body.plan = {};
 	body.plan.why = why;
 	revision_++;
-	log::info(L"レイヤー%d：過去の絵は、記録した物を使う（%ls）", number + 1, widen(why).c_str());
+	if (number != kOwn || !quiet_) log::info(L"%ls：過去の絵は、記録した物を使う（%ls）", name_of(number).c_str(), widen(why).c_str());
+}
+
+std::wstring Layers::name_of(int number) const { return number == kOwn ? L"「流体化」を掛けた絵" : L"レイヤー" + std::to_wstring(number + 1); }
+
+// 絵の中身に効く設定が変わっていたら、前の絵を捨てて、過去の絵の得方を決め直す
+void Layers::take_content(int number, Body& body, std::string content, Alias alias, PastPlan plan) {
+	if (content == body.content) return;
+	drop_pictures(body);
+	body.content = std::move(content);
+	body.key = mix(mix(hash_text(body.content), static_cast<uint64_t>(body.id)), static_cast<uint64_t>(body.start));
+	body.alias = std::move(alias);
+	body.plan = std::move(plan);
+	body.values.clear();
+	body.copy = next_copy();
+	body.replaced = 0;
+	body.shift = body.checks = 0;
+	body.checked = -1;
+	revision_++;
+	if (number == kOwn && quiet_) return;
+	const wchar_t* const how = body.plan.how == PastPlan::How::Still ? L"今の絵と同じ物を使う" : body.plan.how == PastPlan::How::Remake ? L"設定から作り直す" : L"記録した物を使う";
+	const std::wstring why = body.plan.why.empty() ? L"" : L"（" + widen(body.plan.why) + L"）";
+	log::info(L"%ls：過去の絵は、%ls%ls", name_of(number).c_str(), how, why.c_str());
 }
 
 // 相手の設定を読み、絵の中身が変わっていたら、過去の絵の得方を決め直す
 void Layers::read_settings(FILTER_PROC_VIDEO& video, int number, Body& body) {
 	EDIT_SECTION& edit = *video.edit;
-	const char* const text = edit.get_object_alias(body.handle);
-	std::string placing = text ? text : "";	 // 次に文字列を返す関数を呼ぶと消えるので写す
+	std::string placing = object_text(video, body.handle);
 	Alias alias = parse_alias(placing);
 	const std::vector<EffectKind> kinds = read_kinds(edit, body.handle, alias);
 	std::string sections = "\n" + std::to_string(body.end - body.start);
@@ -183,23 +204,34 @@ void Layers::read_settings(FILTER_PROC_VIDEO& video, int number, Body& body) {
 	if (kinds.empty()) content = body.placing;
 	// 移動や時間で変わる絵では、物の長さと中間点の位置も効く
 	if (plan.how != PastPlan::How::Still) content += sections;
-	if (content != body.content) {
-		drop_pictures(body);
-		body.content = std::move(content);
-		body.key = mix(mix(hash_text(body.content), static_cast<uint64_t>(body.id)), static_cast<uint64_t>(body.start));
-		body.alias = std::move(alias);
-		body.plan = std::move(plan);
-		body.values.clear();
-		body.copy = next_copy();
-		body.replaced = 0;
-		body.shift = body.checks = 0;
-		body.checked = -1;
-		revision_++;
-		const wchar_t* const how = body.plan.how == PastPlan::How::Still ? L"今の絵と同じ物を使う" : body.plan.how == PastPlan::How::Remake ? L"設定から作り直す" : L"記録した物を使う";
-		const std::wstring why = body.plan.why.empty() ? L"" : L"（" + widen(body.plan.why) + L"）";
-		log::info(L"レイヤー%d：過去の絵は、%ls%ls", number + 1, how, why.c_str());
-	}
+	take_content(number, body, std::move(content), std::move(alias), std::move(plan));
 	read_poses(video, body, true);
+}
+
+// 「流体化」を掛けた絵。設定と位置は、もう読んである
+void Layers::read_own(const FILTER_PROC_VIDEO& video, Body& body, const OwnPicture& own) {
+	quiet_ = own.quiet;
+	if (std::exchange(body.id, own.id) != own.id) body.content.clear();
+	body.layer = kOwn;
+	body.start = body.first = 0;
+	body.end = now_.count - 1;
+	body.handle = own.handle;
+	take_content(kOwn, body, own.content, own.alias, own.plan);
+	if (body.poses != own.poses) {
+		body.poses = own.poses;
+		revision_++;
+	}
+	read_all_values(video, body);
+}
+
+// 作り直す絵の、全部のフレームの値の番号。今のフレームの値が変わっていたら、読み直す
+void Layers::read_all_values(const FILTER_PROC_VIDEO& video, Body& b) {
+	if (b.plan.how != PastPlan::How::Remake) return;
+	const bool stale = b.values.size() != b.poses.size() || (b.covers(now_.frame) && b.values[static_cast<size_t>(now_.frame - b.first)] != read_values(video, b, now_.frame));
+	if (!stale) return;
+	b.values.clear();
+	for (size_t i = 0; i < b.poses.size(); i++) b.values.push_back(read_values(video, b, b.first + static_cast<int>(i)));
+	revision_++;
 }
 
 // レイヤーの上の、「流体」と時間の重なる物を並べる
@@ -253,14 +285,7 @@ void Layers::read_bodies(FILTER_PROC_VIDEO& video, int number, Layer& layer, boo
 		else if (b.grouped != groups_.version()) read_poses(video, b, true);
 	}
 	layer.next += each;
-	for (Body& b : layer.bodies) {
-		if (b.plan.how != PastPlan::How::Remake) continue;
-		const bool stale = b.values.size() != b.poses.size() || (b.covers(now_.frame) && b.values[static_cast<size_t>(now_.frame - b.first)] != read_values(video, b, now_.frame));
-		if (!stale) continue;
-		b.values.clear();
-		for (size_t i = 0; i < b.poses.size(); i++) b.values.push_back(read_values(video, b, b.first + static_cast<int>(i)));
-		revision_++;
-	}
+	for (Body& b : layer.bodies) read_all_values(video, b);
 }
 
 //----------------------------------------------------------------------
@@ -404,43 +429,44 @@ void Layers::verify(FILTER_PROC_VIDEO& video, int number, Body& body, ID3D11Text
 	} while (next_shift(number, body));
 }
 
-// 今のフレームの絵を写し、記録するか、残してある絵と見比べる
-void Layers::take_now(FILTER_PROC_VIDEO& video, int number, Layer& layer) {
-	const auto body = std::find_if(layer.bodies.begin(), layer.bodies.end(), [&](const Body& b) { return b.covers(now_.frame); });
-	if (body == layer.bodies.end()) return;
+// レイヤーの、今のフレームの絵を写す。読めなければ nullptr
+ID3D11Texture2D* Layers::read_picture(FILTER_PROC_VIDEO& video, int number, Layer& layer) const {
 	const std::wstring from = L"layer:" + std::to_wstring(number) + L"+";  // 「+」は、相手に付いた効果も入れる
 	ID3D11Texture2D* const real = video.copy_image_resource(kReal, from.c_str()) ? video.get_image_resource_texture2d(kReal) : nullptr;
 	if (!real) {
 		if (!layer.unreadable) log::warn(L"レイヤー%d の絵を読めない", number + 1);
-		layer.unreadable = true;
-		return;
 	}
-	layer.unreadable = false;
+	layer.unreadable = !real;
+	return real;
+}
+
+// 今のフレームの絵 real を、記録するか、残してある絵と見比べる
+void Layers::take_now(FILTER_PROC_VIDEO& video, int number, Body& body, ID3D11Texture2D* real) {
 	constexpr int kChecks = 4;	// 同じコマが続くと丸め方の違いが出ないので、何フレームかで確かめる
-	if (body->plan.how == PastPlan::How::Remake && body->checks < kChecks && body->checked != now_.frame) verify(video, number, *body, real, *std::find_if(uses_.begin(), uses_.end(), [&](const Use& u) { return u.layer == number; }));
+	if (body.plan.how == PastPlan::How::Remake && body.checks < kChecks && body.checked != now_.frame) verify(video, number, body, real, *std::find_if(uses_.begin(), uses_.end(), [&](const Use& u) { return u.layer == number; }));
 
 	const auto gone = [&] {
 		const std::lock_guard lock(gpu().mutex);
-		return std::any_of(uses_.begin(), uses_.end(), [&](const Use& use) { return use.layer == number && lost(*body, now_.frame, use); });
+		return std::any_of(uses_.begin(), uses_.end(), [&](const Use& use) { return use.layer == number && lost(body, now_.frame, use); });
 	};
-	if (gone()) renew(*body, now_.frame);
+	if (gone()) renew(body, now_.frame);
 
 	for (const Use& use : uses_) {
 		if (use.layer != number) continue;
 		const auto kept = [&] {
 			const std::lock_guard lock(gpu().mutex);
-			return pictures.has(body->picture(now_.frame, use));
+			return pictures.has(body.picture(now_.frame, use));
 		};
 		// 作り直した絵と本物は、色の丸めが少し違うことがある。混ぜると、同じフレームの結果が変わる（v0.3.1 の実機）。作り直せる物では、本物は見比べるだけにする
-		if (body->plan.how == PastPlan::How::Remake && !kept() && !make(video, *body, now_.frame, use)) use_record(number, *body, "過去の絵を作り直せない");
-		const bool record = body->plan.how == PastPlan::How::Record;
-		if (record && body->recorded.try_emplace(now_.frame, next_copy()).second) revision_++;
+		if (body.plan.how == PastPlan::How::Remake && !kept() && !make(video, body, now_.frame, use)) use_record(number, body, "過去の絵を作り直せない");
+		const bool record = body.plan.how == PastPlan::How::Record;
+		if (record && body.recorded.try_emplace(now_.frame, next_copy()).second) revision_++;
 
 		const std::lock_guard lock(gpu().mutex);
 		const sim::StateScope scope(gpu().device);
-		const uint64_t id = body->picture(now_.frame, use);
+		const uint64_t id = body.picture(now_.frame, use);
 		if (pictures.has(id)) pictures.compare(gpu().device, id, real);
-		else if (!keep(*body, now_.frame, use, real) && record) body->recorded.erase(now_.frame);
+		else if (!keep(body, now_.frame, use, real) && record) body.recorded.erase(now_.frame);
 	}
 }
 
@@ -462,8 +488,8 @@ void Layers::collect() {
 				const auto r = std::find_if(b.recorded.begin(), b.recorded.end(), [&](const auto& v) { return b.picture(v.first, use) == answer.id; });
 				constexpr int kMost = 100;	// 描くたびに変わる絵もあるので、何度も取り替えない
 				if (r == b.recorded.end() || b.replaced >= kMost) continue;
-				if (++b.replaced == 1) log::info(L"レイヤー%d：%d フレーム目の絵が、前に記録した物と違ったので、取り替える", use.layer + 1, r->first);
-				if (b.replaced == kMost) log::warn(L"レイヤー%d は、描くたびに絵が変わるので、結果が毎回変わることがあります", use.layer + 1);
+				if (++b.replaced == 1) log::info(L"%ls：%d フレーム目の絵が、前に記録した物と違ったので、取り替える", name_of(use.layer).c_str(), r->first);
+				if (b.replaced == kMost) log::warn(L"%ls：描くたびに絵が変わるので、結果が毎回変わることがあります", name_of(use.layer).c_str());
 				b.recorded.erase(r);
 				revision_++;
 			}
@@ -473,7 +499,7 @@ void Layers::collect() {
 
 //----------------------------------------------------------------------
 
-void Layers::read(FILTER_PROC_VIDEO& video, const std::vector<Use>& uses, bool saving) {
+void Layers::read(FILTER_PROC_VIDEO& video, const std::vector<Use>& uses, bool saving, const OwnPicture& own) {
 	const OBJECT_INFO& o = *video.object;
 	const bool all = saving && !saving_;  // 書き出しの始めには、全部を見直す
 	saving_ = saving;
@@ -490,15 +516,23 @@ void Layers::read(FILTER_PROC_VIDEO& video, const std::vector<Use>& uses, bool s
 		const std::lock_guard lock(gpu().mutex);
 		collect();
 	}
-	int last = 0;
+	int last = kOwn;
 	for (const Use& u : uses) {
 		layers_.try_emplace(u.layer);
 		last = std::max(last, u.layer);
 	}
-	groups_.read(video, last, all);
+	if (last != kOwn) groups_.read(video, last, all);
 	for (auto& [number, layer] : layers_) {
+		if (number == kOwn) {
+			if (layer.bodies.empty()) layer.bodies.emplace_back();
+			read_own(video, layer.bodies.front(), own);
+			take_now(video, number, layer.bodies.front(), own.image);
+			continue;
+		}
 		read_bodies(video, number, layer, all);
-		take_now(video, number, layer);
+		const auto body = std::find_if(layer.bodies.begin(), layer.bodies.end(), [&](const Body& b) { return b.covers(now_.frame); });
+		if (body == layer.bodies.end()) continue;
+		if (ID3D11Texture2D* const real = read_picture(video, number, layer)) take_now(video, number, *body, real);
 	}
 	video.release_image_resource(kReal);
 	video.release_image_resource(kRemade);

@@ -3,6 +3,7 @@
 #include <limits>
 #include <memory>
 
+#include "core/sheet.h"
 #include "gpu_test_tools.h"
 #include "sim/look.h"
 
@@ -344,3 +345,89 @@ void check_long(ID3D11Device* d3d, UINT width, UINT height) {
 
 void test_sheet_long(ID3D11Device* d3d) { check_long(d3d, 160, 100); }
 void test_sheet_long_full(ID3D11Device* d3d) { check_long(d3d, kWidth, kHeight); }
+
+namespace {
+
+// 絵を出し続ける設定。絵の番号は2
+Record emitting_record(Melting& m) {
+	CHECK(ok(m.pictures.add(m.device, 2, m.picture.Get(), Channel::Color, 1.0, -1, m.error), m.error));
+	Record r = melting_record(0);
+	r.setup.map = false;
+	r.setup.dye = r.setup.tint = true;
+	return r;
+}
+// 絵の置き方のとおりに、発生源を置く
+void put_sources(Record& r) {
+	for (FrameParams& p : r.frames) {
+		p.sources[0] = sheet_source(p.sheet.pose);
+		p.sources[0].picture = 2;
+		p.sources[0].body = 1;
+	}
+}
+
+} // namespace
+
+// 絵を出し続ける：絵はその場に残り、同じ色が下へ流れる。復元度100%なら元の絵のまま。薄くなる時間で、先から消える
+void test_sheet_emit(ID3D11Device* d3d) {
+	Melting m(d3d, 120, 50);
+	m.picture = paint(m.device, 120, 50, [](double, double) { return std::array{ 0.8f, 0.4f, 0.2f, 1.0f }; });
+	m.view.Reset();
+	CHECK(SUCCEEDED(d3d->CreateShaderResourceView(m.picture.Get(), nullptr, &m.view)));
+	Record r = emitting_record(m);
+	r.frames[0].sheet.pose.y = -60.0f;
+	r.frames[0].sheet.melt = 1.0f;
+	put_sources(r);
+	r.setup.begin = 5;
+	const int left = kWidth / 2 - 60, top = kHeight / 2 - 25 - 60;
+	const Pixels original = m.original();
+	Simulation s;
+	CHECK(m.run(s, r, 5) && exact(m.draw(s, r, 5), original, left, top));
+	double before = ink_of(m.draw(s, r, 5)).sum;
+	for (const int frame : { 25, 45 }) {
+		CHECK(m.run(s, r, frame));
+		const Pixels p = m.draw(s, r, frame);
+		const double now = ink_of(p).sum;
+		std::printf("%d フレーム：絵の量は、前の %.2f 倍\n", frame, now / before);
+		CHECK(now > before * 1.1 && all_finite(p.values));
+		before = now;
+		bool stays = true, colored = true;
+		for (UINT y = 0; y < p.height; y++)
+			for (UINT x = 0; x < p.width; x++) {
+				const int px = static_cast<int>(x) - left, py = static_cast<int>(y) - top;
+				const float a = p.at(x, y, 3);
+				if (px >= 0 && py >= 0 && px < 120 && py < 50) {
+					for (UINT c = 0; c < 4; c++) stays = stays && p.at(x, y, c) == original.at(0, 0, c);
+				} else if (a > 0.1f) {
+					colored = colored && a <= 1.0f && std::abs(p.at(x, y, 0) / a - 0.8f) < 0.02f && std::abs(p.at(x, y, 1) / a - 0.4f) < 0.02f && std::abs(p.at(x, y, 2) / a - 0.2f) < 0.02f;
+				}
+			}
+		CHECK(stays && colored);
+	}
+	CHECK(exact(m.draw(s, r, 45, 1.0), original, left, top));
+	const double half = ink_of(m.draw(s, r, 45, 0.5)).sum, all = 120.0 * 50.0;
+	CHECK(std::abs((half - all) / (before - all) - 0.5) < 0.05);	 // 流れた分が半分になる
+	CHECK(s.state().heat.texture == nullptr);
+	r.frames[0].fade = 0.5;
+	CHECK(m.run(s, r, 45) && ink_of(m.draw(s, r, 45)).sum < before * 0.95);
+	// 「シード」で、しずくの形が変わる
+	const Pixels one = m.draw(s, r, 45);
+	r.frames[0].turb_seed = 1.0;
+	CHECK(m.run(s, r, 45) && m.draw(s, r, 45).values != one.values);
+}
+
+// 動く絵と、動く障害物でも、どの順番で計算しても同じ
+void test_sheet_emit_order(ID3D11Device* d3d) {
+	Melting m(d3d, 90, 50);
+	Record r = emitting_record(m);
+	r.frames = busy_sheet().frames;
+	put_sources(r);
+	r.setup.solid = true;
+	for (size_t i = 0; i < r.frames.size(); i++) {
+		auto& o = r.frames[i].obstacles;
+		o[0].kind = ObstacleKind::Circle;
+		o[0].width = 60.0f;
+		o[0].x = static_cast<float>(i) * 5.0f - 60.0f;
+	}
+	r.link_motion();
+	check_order(m.device, r, &m.pictures);
+}

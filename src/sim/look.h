@@ -18,13 +18,14 @@ struct SheetLook {
 	double restore = 0.0;  // 復元度（1 = 100%）
 	double left = 1.0;	   // 薄くなる時間で、残った割合
 	bool goes_on = false;  // 絵の外を、縁の色の続きにするか（画面全体の絵）。でなければ透明
+	double edge = 0.0;	   // 流れ出る端から、だんだん透明にする幅（px）。絵に掛からない長さにする
 };
 
 class Look {
 public:
 	// target（画面と同じ大きさ）に、煙の絵か確認表示を描く。StateScope の中で呼ぶ
 	bool draw(Device& device, Solver& solver, const FluidState& state, View view, const LookParams& params, ID3D11Texture2D* target, std::wstring& error);
-	// 「流体化」した絵を描く。flow_map なら、絵の代わりに流れマップを見せる
+	// 「流体化」した絵を描く。flow_map なら、絵の代わりに流れマップを見せる（「絵を出し続ける」では、流れマップがないので、絵のまま）
 	bool draw_sheet(Device& device, Solver& solver, const FluidState& state, const SheetLook& look, bool flow_map, ID3D11Texture2D* target, std::wstring& error);
 
 private:
@@ -38,9 +39,8 @@ private:
 		ComPtr<ID3D11ComputeShader> view, smoke;
 	};
 	Shaders shaders_[2];  // 障害物がないときと、あるとき
-	ComPtr<ID3D11ComputeShader> home_shader_, sheet_, halve_;
+	ComPtr<ID3D11ComputeShader> home_shader_, sheet_, halve_, dye_, dye_solid_;
 	Device::Texture own_;  // target に直接書けないときだけ使う
-	Device::Texture home_;	// 画素の角ごとの、元の位置（「流体化」だけ）
 	Device::Texture small_;	 // 絵と、それを半分ずつ縮めた絵（「流体化」だけ）
 	struct Level {	// small_ の1つの段
 		UINT width = 0, height = 0;

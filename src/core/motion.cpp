@@ -74,7 +74,7 @@ Motion make_motion(const SimSetup& setup, const Grid& grid, const FrameParams& p
 		m.gust_y = f(p.gust_y);
 	}
 	m.swirl = f(p.swirl * kSwirl);
-	m.stir = f(p.turbulence * kStir * (setup.map ? kMapStir : 1.0) + p.sheet.flow * kFlow);
+	m.stir = f(p.turbulence * kStir * (setup.sheet() ? kMapStir : 1.0) + p.sheet.flow * kFlow);
 	const double size = std::max(p.turb_size, 1.0);
 	m.scale_x = m.scale_y = f(1.0 / size);
 	m.center_x = f(setup.width * 0.5);

@@ -17,8 +17,8 @@ class History {
 public:
 	explicit History(const ui::EffectItems& items) : items_(items) {}
 
-	// 今の設定で、発生源か障害物にするレイヤー
-	std::vector<Layers::Use> used_layers(const FILTER_PROC_VIDEO& video) const;
+	// 今の設定で、発生源か障害物にするレイヤー。cloth は、先に read しておく
+	std::vector<Layers::Use> used_layers(const FILTER_PROC_VIDEO& video, const Cloth& cloth) const;
 	// 今の設定。前と変わっていなければ、前に読んだ物をそのまま返す（移動がなければ、すぐ終わる）
 	// saving なら、升目の大きさは「書き出し」の設定で決める。layers と cloth は、先に read しておく
 	std::shared_ptr<const Record> read(const FILTER_PROC_VIDEO& video, bool saving, const Layers& layers, const Cloth& cloth);

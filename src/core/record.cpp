@@ -48,11 +48,11 @@ void settle(FrameParams& p, bool first) {
 	if (first) p.speed = initial.speed;
 	if (p.buoyancy == 0.0 && p.weight == 0.0 && p.sheet.melt == 0.0f) p.up = initial.up;
 	if (p.wind == 0.0) p.wind_direction = initial.wind_direction;
+	if (p.sheet.melt == 0.0f && p.turbulence == 0.0 && p.sheet.flow == 0.0f) p.turb_seed = initial.turb_seed;	 // しずくの模様にも使う
 	if (p.turbulence == 0.0 && p.sheet.flow == 0.0f) {
 		p.turb_size = initial.turb_size;
 		p.turb_change = initial.turb_change;
 		p.turb_detail = initial.turb_detail;
-		p.turb_seed = initial.turb_seed;
 		p.turb_inside = initial.turb_inside;
 		p.turb_clock = 0.0;
 	}

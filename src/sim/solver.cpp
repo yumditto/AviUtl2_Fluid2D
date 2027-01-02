@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <string>
 #include <utility>
 #include <vector>
@@ -35,6 +36,8 @@
 #include "shaders/force_cs.h"
 #include "shaders/force_map_cs.h"
 #include "shaders/force_map_solid_cs.h"
+#include "shaders/force_melt_cs.h"
+#include "shaders/force_melt_solid_cs.h"
 #include "shaders/force_solid_cs.h"
 #include "shaders/gentle_across_cs.h"
 #include "shaders/gentle_cs.h"
@@ -88,7 +91,7 @@ bool create_warp(Device& device, const Grid& g, Device::Texture& out, std::wstri
 bool FluidState::create(Device& device, const Grid& grid, std::wstring& error, Place place) {
 	if (grid.map)
 		return create_velocity(device, grid, velocity, error, place) && create_warp(device, grid, warp, error, place);
-	return create_velocity(device, grid, velocity, error, place) && create_heat(device, grid, heat, error, place) && create_smoke(device, grid, smoke, error, place) &&
+	return create_velocity(device, grid, velocity, error, place) && (grid.dye || create_heat(device, grid, heat, error, place)) && create_smoke(device, grid, smoke, error, place) &&
 		   (!grid.tint || create_smoke(device, grid, tint, error, place));
 }
 
@@ -100,7 +103,7 @@ void FluidState::copy_from(Device& device, const FluidState& other) const {
 size_t FluidState::bytes(const Grid& g) {
 	const auto area = [](int w, int h) { return static_cast<size_t>(w) * static_cast<size_t>(h); };
 	if (g.map) return area(g.nx + 1, g.ny + 1) * 8 + area(g.smoke_x, g.smoke_y) * 16;
-	return area(g.nx + 1, g.ny + 1) * 8 + area(g.nx, g.ny) * 4 + area(g.smoke_x, g.smoke_y) * (g.tint ? 16 : 8);
+	return area(g.nx + 1, g.ny + 1) * 8 + (g.dye ? 0 : area(g.nx, g.ny) * 4) + area(g.smoke_x, g.smoke_y) * (g.tint ? 16 : 8);
 }
 
 void FluidState::clear(Device& device, const std::array<float, 2>& wind) const {
@@ -129,8 +132,8 @@ bool Solver::prepare(Device& device, const Grid& grid, std::wstring& error) {
 	if (grid.map) {
 		if (!create_warp(device, grid, warp_, error) || !device.create_texture(static_cast<UINT>(grid.nx), static_cast<UINT>(grid.ny), DXGI_FORMAT_R16_FLOAT, cover_, error)) return false;
 	} else {
-		for (auto& t : heat_)
-			if (!create_heat(device, grid, t, error)) return false;
+		for (size_t i = 0; !grid.dye && i < std::size(heat_); i++)
+			if (!create_heat(device, grid, heat_[i], error)) return false;
 		if (!create_smoke(device, grid, smoke_, error) || (grid.tint && !create_smoke(device, grid, tint_, error))) return false;
 	}
 	for (size_t i = 0; grid.fine && i < (grid.solid ? 2 : 1); i++)
@@ -144,10 +147,16 @@ bool Solver::prepare(Device& device, const Grid& grid, std::wstring& error) {
 						F2D_MAKE_EITHER(project, project_) && (grid.fine ? F2D_MAKE_EITHER(advect_velocity_fine, advect_velocity_) && F2D_MAKE_EITHER(project_fine, project_turned_) : F2D_MAKE_EITHER(advect_velocity, advect_velocity_) && F2D_MAKE_EITHER(correct_velocity, correct_velocity_));
 	if (!common) return false;
 	if (grid.map) return F2D_MAKE_EITHER(force_map, force_) && F2D_MAKE_EITHER(advect_warp, advect_warp_) && F2D_MAKE(g_cover_cs, cover_shader_);
+	if (grid.dye) return F2D_MAKE_EITHER(force_melt, force_) && F2D_MAKE_EITHER(blur, blur_) && F2D_MAKE_EITHER(advect_tint, advect_smoke_);
 	return F2D_MAKE(g_emit_cs, emit_) && F2D_MAKE_EITHER(force, force_) && F2D_MAKE_EITHER(blur, blur_) && F2D_MAKE_EITHER(advect_heat, advect_heat_) && F2D_MAKE_EITHER(correct_heat, correct_heat_) &&
 		   (grid.tint ? F2D_MAKE_EITHER(advect_tint, advect_smoke_) : F2D_MAKE_EITHER(advect_smoke, advect_smoke_));
 #undef F2D_MAKE_EITHER
 #undef F2D_MAKE
+}
+
+const Device::Texture* Solver::corners(Device& device, UINT width, UINT height, std::wstring& error) {
+	if ((corners_.width != width || corners_.height != height) && !device.create_texture(width, height, DXGI_FORMAT_R32G32B32A32_FLOAT, corners_, error)) return nullptr;
+	return &corners_;
 }
 
 bool Solver::use(Device& device, const SimSetup& setup, const FrameParams& p, int frame, Pictures* pictures, std::wstring& error) {
@@ -240,7 +249,7 @@ bool Solver::use(Device& device, const SimSetup& setup, const FrameParams& p, in
 		Step& step = steps_[static_cast<size_t>(i)];
 		const Emitters emitters = make_emitters(setup, grid_, moving, frame, i, layers);
 		if (!constants(emitters, step.source_constants) || !constants(make_motion(setup, grid_, moving, frame, i), step.motion_constants)) return false;
-		if (grid_.map && !constants(make_sheet(setup, p, frame, i, cloth_half), step.sheet_constants)) return false;
+		if ((grid_.map || grid_.dye) && !constants(make_sheet(setup, p, frame, i, cloth_half), step.sheet_constants)) return false;
 		step.solids = make_solids(setup, grid_, moving, i, shapes);
 		const struct {	// solids.hlsli の Solids と同じ並び
 			Solids solids;
@@ -317,7 +326,7 @@ void Solver::blur(Device& device, const ComPtr<ID3D11ComputeShader>& shader, con
 void Solver::add_forces(Device& device, const Device::Texture& velocity, const Device::Texture& heat, const Device::Texture& smoke, const Step& step) {
 	open_faces(device, step);
 	if (stirred_) dispatch(device, eddy_, step, { velocity.srv.Get() }, eddies_);
-	if (!grid_.map) dispatch(device, emit_, step, { heat.srv.Get(), velocity.srv.Get() }, heat_[0]);
+	if (!grid_.map && !grid_.dye) dispatch(device, emit_, step, { heat.srv.Get(), velocity.srv.Get() }, heat_[0]);
 	dispatch(device, force_, step, { velocity.srv.Get(), heat_[0].srv.Get(), smoke.srv.Get() }, velocity_[0], nullptr, &eddies_);
 	if (thicken_[0]) blur(device, blur_flow_, thicken_, step, velocity_[0], velocity_[1], velocity_[0]);
 }
@@ -411,7 +420,7 @@ void Solver::step_frame(Device& device, const FluidState& from, const FluidState
 		const bool odd = stepping_.substeps % 2 == 1;
 		const Step& step = steps_.front();
 		open_faces(device, step);
-		blur(device, blur_, spread_heat_, step, from.heat, heat, heat_moved);
+		if (!grid_.dye) blur(device, blur_, spread_heat_, step, from.heat, heat, heat_moved);
 		blur(device, blur_, spread_smoke_, step, from.smoke, odd ? to.smoke : smoke_, odd ? smoke_ : to.smoke);
 		if (grid_.tint) blur(device, blur_, spread_smoke_, step, from.tint, odd ? to.tint : tint_, odd ? tint_ : to.tint);
 		heat_before = &heat_moved;
@@ -423,8 +432,10 @@ void Solver::step_frame(Device& device, const FluidState& from, const FluidState
 		move_flow(device, step, left, *velocity, *heat_before, *smoke, to.velocity);
 		velocity = &to.velocity;
 		heat_before = &to.heat;
-		carry(device, advect_heat_, step, { heat.srv.Get() }, heat_moved);
-		carry(device, correct_heat_, step, { heat.srv.Get(), heat_moved.srv.Get() }, to.heat);
+		if (!grid_.dye) {
+			carry(device, advect_heat_, step, { heat.srv.Get() }, heat_moved);
+			carry(device, correct_heat_, step, { heat.srv.Get(), heat_moved.srv.Get() }, to.heat);
+		}
 		const Device::Texture& smoke_moved = left % 2 == 1 ? to.smoke : smoke_;	 // 交互に書き、最後を to にする
 		const Device::Texture& tint_moved = left % 2 == 1 ? to.tint : tint_;
 		carry(device, advect_smoke_, step, { smoke->srv.Get(), tint->srv.Get() }, smoke_moved, &tint_moved);

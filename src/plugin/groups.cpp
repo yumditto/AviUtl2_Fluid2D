@@ -36,7 +36,8 @@ void Groups::warn(bool& told, const std::wstring& text) {
 }
 
 // object がグループ制御なら、設定を読む
-bool Groups::read_group(const EDIT_SECTION& edit, OBJECT_HANDLE object, Group& out) {
+bool Groups::read_group(const FILTER_PROC_VIDEO& video, OBJECT_HANDLE object, Group& out) {
+	const EDIT_SECTION& edit = *video.edit;
 	if (edit.count_object_effect(object, kName) <= 0) return false;
 	std::string flags;
 	for (int i = 0; const EFFECT_HANDLE effect = edit.get_effect_handle(object, i); i++) {
@@ -51,8 +52,7 @@ bool Groups::read_group(const EDIT_SECTION& edit, OBJECT_HANDLE object, Group& o
 	}
 	if (!out.effect) return false;
 	out.joins = edit.get_object_flag(object, OBJECT_FLAG_TYPE::ENABLE_GROUP);
-	const char* const text = edit.get_object_alias(object);
-	out.text = text ? text : "";  // 次に文字列を返す関数を呼ぶと消えるので写す
+	out.text = object_text(video, object);
 	const Alias alias = parse_alias(out.text);
 	out.text += flags + (out.joins ? "+" : "-");
 	for (int i = 0; i < edit.get_object_section_num(object); i++) out.text += "|" + std::to_string(edit.get_object_section_frame(object, i) - origin_);
@@ -73,7 +73,8 @@ bool Groups::read_group(const EDIT_SECTION& edit, OBJECT_HANDLE object, Group& o
 }
 
 // レイヤーの上のグループ制御を、groups_ に足す
-void Groups::scan(const EDIT_SECTION& edit, int layer) {
+void Groups::scan(const FILTER_PROC_VIDEO& video, int layer) {
+	const EDIT_SECTION& edit = *video.edit;
 	if (!edit.get_layer_enable(layer)) return;
 	for (int frame = 0; frame < count_;) {
 		const OBJECT_HANDLE object = edit.find_object(layer, origin_ + frame);
@@ -85,7 +86,7 @@ void Groups::scan(const EDIT_SECTION& edit, int layer) {
 		g.end = at.end - origin_;
 		if (g.end < frame || g.start >= count_) return;
 		frame = g.end + 1;
-		if (read_group(edit, object, g)) groups_.push_back(std::move(g));
+		if (read_group(video, object, g)) groups_.push_back(std::move(g));
 	}
 }
 
@@ -104,7 +105,7 @@ void Groups::read(const FILTER_PROC_VIDEO& video, int layers, bool all) {
 	next_ = (next_ + 1) % std::max(layers, 1);
 	const std::vector<Group> before = std::exchange(groups_, {});
 	for (int layer = 0; layer < layers; layer++)
-		if (all || layer == next_ || std::any_of(before.begin(), before.end(), [&](const Group& g) { return g.layer == layer; })) scan(edit, layer);
+		if (all || layer == next_ || std::any_of(before.begin(), before.end(), [&](const Group& g) { return g.layer == layer; })) scan(video, layer);
 
 	const auto same_place = [](const Group& a, const Group& b) { return a.layer == b.layer && a.start == b.start && a.end == b.end && a.reach == b.reach; };
 	if (!std::equal(groups_.begin(), groups_.end(), before.begin(), before.end(), same_place))

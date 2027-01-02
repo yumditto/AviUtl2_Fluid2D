@@ -40,4 +40,13 @@ static_assert(sizeof(Sheet) == 128);
 // frame（オブジェクトの始まりが0）の計算の、step 回目（0から）。half は、絵の画面での大きさの半分（px。なければ0）
 Sheet make_sheet(const SimSetup& setup, const FrameParams& params, int frame, int step, const std::array<float, 2>& half);
 
+// 「絵を出し続ける」とき、pose に置いた絵の色を出す発生源。絵の番号は、別に入れる
+SourceParams sheet_source(const Pose& pose);
+
+// 「絵のまわり」だけを計算するとき、計算する範囲の大きさ（px）。size は絵の大きさ、margin はまわりの余白
+// 絵の大きさが少し変わるたびに計算し直さないように、きりのよい大きさにする
+int area_around(int size, int margin);
+// その範囲の大きさで出す絵。元の絵と、偶数か奇数かをそろえる（真ん中をそろえて置いたとき、画素が半分ずれないように）
+inline int output_around(int size, int area) { return area - ((area - size) & 1); }
+
 } // namespace f2d

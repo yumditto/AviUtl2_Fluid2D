@@ -9,7 +9,7 @@
 //   障害物も4つまで。w1.kind=circle w1.x=100 w1.size=150 のように書く。kind は circle・box・layer。size・box_width・box_height・angle・slip（1=100%）・invert=1
 //   力の場も4つまで。f1.kind=swirl f1.x=100 f1.size=300 のように書く。kind は pull・push・swirl・wind。strength（1=100%）・direction・blur（1=100%）
 //   sheet.picture=名前 sheet.picture_size=幅x高さ を書くと「流体化」。sheet.melt・sheet.flow（1=100%）、sheet.x・sheet.y・sheet.scale・sheet.angle（絵の置き方）、
-//   sheet.restore・sheet.left（1=100%）、sheet.begin（絵が動き始めるフレーム）、sheet.shape=0（画面全体に絵があるとみなす）、sheet.goes_on=1（絵の外を、縁の色の続きにする）
+//   sheet.restore・sheet.left（1=100%）、sheet.begin（絵が動き始めるフレーム）、sheet.shape=0（画面全体に絵があるとみなす）、sheet.goes_on=1（絵の外を、縁の色の続きにする）、sheet.emit=1（絵を出し続ける）、sheet.edge=48（流れ出る端を、その幅で透明にする）
 //   絵は「view の名前_フレーム番号.png」。view を並べると、1回の計算で全部を書く
 #include <d3d11.h>
 
@@ -30,6 +30,7 @@
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 #endif
 #include "core/half.h"
+#include "core/sheet.h"
 #include "sim/look.h"
 #include "sim/readback.h"
 #include "sim/simulation.h"
@@ -158,7 +159,7 @@ int main(int argc, char** argv) {
 		}
 		else if (name.rfind("sheet.", 0) == 0) {
 			const std::string key = name.substr(6);
-			setup.map = true;
+			setup.map = !setup.dye;
 			if (sheet_tracks.count(key)) std::tie(begin.sheet.*sheet_tracks.at(key), end.sheet.*sheet_tracks.at(key)) = range(value);
 			else if (pose_tracks.count(key)) std::tie(begin.sheet.pose.*pose_tracks.at(key), end.sheet.pose.*pose_tracks.at(key)) = range(value);
 			else if (key == "scale") std::tie(begin.sheet.pose.scale_x, end.sheet.pose.scale_x) = std::tie(begin.sheet.pose.scale_y, end.sheet.pose.scale_y) = range(value);
@@ -168,7 +169,9 @@ int main(int argc, char** argv) {
 			else if (key == "restore") restore = range(value);
 			else if (key == "left") sheet_look.left = std::atof(value.c_str());
 			else if (key == "goes_on") sheet_look.goes_on = value == "1";
+			else if (key == "edge") sheet_look.edge = std::atof(value.c_str());
 			else if (key == "shape") sheet_shape = value == "1";
+			else if (key == "emit") setup.dye = setup.tint = value == "1", setup.map = !setup.dye;
 			else return fail(L"分からない引数がある");
 		}
 		// 「f2.x=100」は、2番目の力の場
@@ -216,6 +219,11 @@ int main(int argc, char** argv) {
 	}
 	if (outputs.empty()) return fail(L"view に result、velocity、pressure、heat、source のどれかを書いてください");
 
+	if (setup.dye) {  // 「流体化」する絵を、1番目の発生源にする
+		begin.sources = {};
+		begin.sources[0] = sheet_source({});
+		files[0] = sheet;
+	}
 	record.frames.assign(static_cast<size_t>(std::max(last, 0)) + 1, begin);
 	for (int i = 1; i <= last; i++) {
 		FrameParams& p = record.frames[static_cast<size_t>(i)];
@@ -234,6 +242,7 @@ int main(int argc, char** argv) {
 		for (size_t k = 0; k < kMaxSources; k++) {
 			if (begin.sources[k].kind != SourceKind::Layer) continue;
 			SourceParams& s = record.frames[static_cast<size_t>(i)].sources[k];
+			if (setup.dye) s = sheet_source(record.frames[static_cast<size_t>(i)].sheet.pose);
 			s.picture = files[k].id(k, i);
 			s.body = 1;
 		}
@@ -285,7 +294,7 @@ int main(int argc, char** argv) {
 		}
 		for (const double ms : simulation.take_times()) sum += ms, measured++;
 		for (const auto& [name, view] : outputs) {
-			if (setup.map && (view == View::Result || view == View::FlowMap)) {
+			if (setup.sheet() && (view == View::Result || view == View::FlowMap)) {
 				Device::Texture image;
 				if (!sheet.read(device, frame, image, error)) return fail(error);
 				sheet_look.picture = image.srv.Get();

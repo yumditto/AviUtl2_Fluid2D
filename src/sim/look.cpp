@@ -8,6 +8,8 @@
 #include "shaders/halve_cs.h"
 #include "shaders/home_cs.h"
 #include "shaders/sheet_cs.h"
+#include "shaders/sheet_dye_cs.h"
+#include "shaders/sheet_dye_solid_cs.h"
 #include "shaders/smoke_cs.h"
 #include "shaders/smoke_solid_cs.h"
 #include "shaders/view_cs.h"
@@ -158,19 +160,29 @@ bool Look::draw_sheet(Device& device, Solver& solver, const FluidState& state, c
 		*this = Look{};
 		generation_ = device.generation();
 	}
-	if ((!home_shader_ || !sheet_) && !(device.create_compute(g_home_cs, sizeof(g_home_cs), home_shader_, error) && device.create_compute(g_sheet_cs, sizeof(g_sheet_cs), sheet_, error))) return false;
+	const bool dye = solver.grid().dye;	 // 「絵を出し続ける」：絵は曲げないので、元の位置は要らない
+	ComPtr<ID3D11ComputeShader>& shader = !dye ? sheet_ : solver.grid().solid ? dye_solid_ : dye_;
+	if (!shader) {
+		const bool made = !dye					   ? device.create_compute(g_home_cs, sizeof(g_home_cs), home_shader_, error) && device.create_compute(g_sheet_cs, sizeof(g_sheet_cs), shader, error)
+						  : solver.grid().solid ? device.create_compute(g_sheet_dye_solid_cs, sizeof(g_sheet_dye_solid_cs), shader, error)
+												   : device.create_compute(g_sheet_dye_cs, sizeof(g_sheet_dye_cs), shader, error);
+		if (!made) return false;
+	}
 	D3D11_TEXTURE2D_DESC d{};
 	target->GetDesc(&d);
-	if ((home_.width != d.Width + 1 || home_.height != d.Height + 1) && !device.create_texture(d.Width + 1, d.Height + 1, DXGI_FORMAT_R32G32B32A32_FLOAT, home_, error)) return false;
-	if (!shrink(device, look, error)) return false;
-	Dispatch find;
-	solver.add_things(find);
-	find.shader = home_shader_.Get();
-	find.inputs = { nullptr, state.warp.srv.Get() };
-	find.output = home_.uav.Get();
-	find.groups_x = groups_of(home_.width);
-	find.groups_y = groups_of(home_.height);
-	run(device, find);
+	const Device::Texture* home = nullptr;
+	if (!dye) {
+		home = solver.corners(device, d.Width + 1, d.Height + 1, error);
+		if (!home || !shrink(device, look, error)) return false;
+		Dispatch find;
+		solver.add_things(find);
+		find.shader = home_shader_.Get();
+		find.inputs = { nullptr, state.warp.srv.Get() };
+		find.output = home->uav.Get();
+		find.groups_x = groups_of(home->width);
+		find.groups_y = groups_of(home->height);
+		run(device, find);
+	}
 
 	Dispatch pass;
 	if (!open_target(device, target, pass, error)) return false;
@@ -182,24 +194,25 @@ bool Look::draw_sheet(Device& device, Solver& solver, const FluidState& state, c
 		uint32_t screen[2], pixels[2];
 		float restore, left;
 		uint32_t kind, goes_on, levels;
-		float unused;
+		float edge;
 	} c{ { { f(back.xx), f(back.xy), f(back.dx + look.width * 0.5), 0.0f }, { f(back.yx), f(back.yy), f(back.dy + look.height * 0.5), 0.0f } },
 		 { f(d.Width * 0.5 + look.pose.x), f(d.Height * 0.5 + look.pose.y) },
 		 { d.Width, d.Height },
 		 { look.width, look.height },
 		 f(look.restore),
 		 f(look.left),
-		 flow_map ? 1u : 0u,
+		 flow_map && !dye ? 1u : 0u,
 		 look.goes_on ? 1u : 0u,
 		 static_cast<uint32_t>(std::bit_width(std::max(look.width, look.height))),
-		 0.0f };
+		 f(look.edge) };
 	static_assert(sizeof(c) == 80);
 	ComPtr<ID3D11Buffer> constants;
 	if (!device.create_constants(&c, sizeof(c), constants, error)) return false;
 	pass.constants[2] = constants.Get();
+	pass.shader = shader.Get();
+	if (dye) pass.inputs = { state.smoke.srv.Get(), state.tint.srv.Get(), look.picture };
+	else pass.inputs = { home->srv.Get(), nullptr, small_.srv.Get() };
 	solver.add_things(pass);
-	pass.shader = sheet_.Get();
-	pass.inputs = { home_.srv.Get(), nullptr, small_.srv.Get() };
 	run(device, pass);
 	finish(device, target);
 	return true;

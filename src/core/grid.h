@@ -22,6 +22,7 @@ struct Grid {
 	bool solid = false;	 // 障害物があるか
 	bool fine = false;	 // 「高品質」で計算するか
 	bool map = false;	 // 煙の代わりに、絵の曲がり方を持つか（「流体化」）
+	bool dye = false;	 // 煙として絵の色を流すか（「絵を出し続ける」）。熱は持たない
 
 	bool operator==(const Grid&) const = default;
 };
@@ -34,6 +35,7 @@ inline Grid make_grid(const SimSetup& s) {
 	g.solid = s.solid;
 	g.fine = s.fine;
 	g.map = s.map;
+	g.dye = s.dye;
 	return g;
 }
 

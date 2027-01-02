@@ -81,12 +81,13 @@ void on_turn(ANCHOR_SECTION* anchor) {
 	set(*anchor, turn_of(*anchor, items()), t.degree + std::remainder(degree - t.degree, 360.0f));
 }
 
-// アンカーを置く所。「流体化」では、オブジェクトを動かしても、画面の位置で置く
+// アンカーを置く所
 struct Board {
 	const ANCHOR_HANDLE& handle;
-	bool fluidize;
+	bool fluidize;	 // どちらの効果か
+	bool on_screen;	 // オブジェクトを動かしても、画面の位置で置くか
 
-	int flag() const { return fluidize ? ANCHOR_HANDLE::FLAG_SCREEN_POSITION : 0; }
+	int flag() const { return on_screen ? ANCHOR_HANDLE::FLAG_SCREEN_POSITION : 0; }
 };
 
 void line(const Board& a, Point from, Point to) { a.handle.set_anchor_line(from.x, from.y, 0.0f, to.x, to.y, 0.0f, a.flag()); }
@@ -197,9 +198,9 @@ void place_force(const Placer& a, const ui::ForceItems& f) {
 
 } // namespace
 
-void place(const FILTER_PROC_VIDEO& video, const ui::EffectItems& items) {
+void place(const FILTER_PROC_VIDEO& video, const ui::EffectItems& items, bool on_screen) {
 	if (!video.anchor) return;
-	const Board board{ *video.anchor, items.fluidize != nullptr };
+	const Board board{ *video.anchor, items.fluidize != nullptr, on_screen };
 	const auto& ui = items.common;
 	if (items.fluid)
 		for (int k = 0; k < std::min(items.fluid->source_count->value, kMaxSources); k++) place_source({ board, k }, items.fluid->source[k], video.scene->width * 0.5f, video.scene->height * 0.5f);
